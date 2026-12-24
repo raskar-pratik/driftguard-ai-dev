@@ -55,12 +55,14 @@ def match_episodes_v2(episodes,events,horizon_s,late_horizon_s,label_maturity_re
     # freed mature matches re-offered to remaining false alarms (deterministic)
     for o in out:
         if o["outcome"]!="false_alarm": continue
-        for ev in mature:
-            if ev["event_id"] not in freed: continue
-            if ev["start_rel_s"]-horizon_s<=o["alert_time_rel_s"]<ev["start_rel_s"]:
-                o["outcome"]="true_alert"; o["matched_event_id"]=ev["event_id"]; o["lead_time_s"]=ev["start_rel_s"]-o["alert_time_rel_s"]; freed.discard(ev["event_id"]); break
-            if ev["start_rel_s"]<=o["alert_time_rel_s"]<=ev["start_rel_s"]+late_horizon_s:
-                o["outcome"]="late_detection"; o["matched_event_id"]=ev["event_id"]; freed.discard(ev["event_id"]); break
+        for want in ("true_alert","late_detection"):
+            for ev in sorted(mature,key=lambda e:e["start_rel_s"]):
+                if ev["event_id"] not in freed: continue
+                if want=="true_alert" and ev["start_rel_s"]-horizon_s<=o["alert_time_rel_s"]<ev["start_rel_s"]:
+                    o["outcome"]=want; o["matched_event_id"]=ev["event_id"]; o["lead_time_s"]=ev["start_rel_s"]-o["alert_time_rel_s"]; freed.discard(ev["event_id"]); break
+                if want=="late_detection" and ev["start_rel_s"]<=o["alert_time_rel_s"]<=ev["start_rel_s"]+late_horizon_s:
+                    o["outcome"]=want; o["matched_event_id"]=ev["event_id"]; freed.discard(ev["event_id"]); break
+            if o["outcome"]!="false_alarm": break
     missed=[e["event_id"] for e in mature if e["event_id"] not in {o["matched_event_id"] for o in out if o["outcome"]=="true_alert"}]
     starts={e["event_id"]:e["start_rel_s"] for e in mature}
     for o in out:
