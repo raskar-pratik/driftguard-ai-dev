@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 
-def tumbling_windows(rows, size):
+def tumbling_windows(rows, size, min_n=1):
     rows=sorted(rows,key=lambda r:r["event_time_rel_s"]); out=[]
     for i in range(0,len(rows),size):
         chunk=rows[i:i+size]
         out.append({"window_id":f"w{i//size}","start_rel_s":chunk[0]["event_time_rel_s"],
-                    "end_rel_s":chunk[-1]["event_time_rel_s"],"n":len(chunk),"rows":chunk})
+                    "end_rel_s":chunk[-1]["event_time_rel_s"],"n":len(chunk),"eligible":len(chunk)>=min_n,"rows":chunk})
     return out
 def monitored_duration_s(windows):
     # union of [start,end) intervals, no double-counting overlaps
@@ -38,3 +38,14 @@ def match_episodes(episodes,events,horizon_s,late_horizon_s):
     true_matched={o["matched_event_id"] for o in out if o["outcome"]=="true_alert"}
     missed=[e["event_id"] for e in evs if e["event_id"] not in true_matched]
     return out,missed
+
+def match_episodes_v2(episodes,events,horizon_s,late_horizon_s,label_maturity_rel_s=None):
+    """Pending events (labels not mature) excluded from denominators; latency/lead-to-maturity."""
+    mature=[e for e in events if e.get("labels_mature",True)]
+    pending=[e["event_id"] for e in events if not e.get("labels_mature",True)]
+    out,missed=match_episodes(episodes,mature,horizon_s,late_horizon_s)
+    starts={e["event_id"]:e["start_rel_s"] for e in mature}
+    for o in out:
+        o["detection_latency_s"]=(o["alert_time_rel_s"]-starts[o["matched_event_id"]]) if o["outcome"]=="late_detection" else None
+        o["lead_to_maturity_s"]=(label_maturity_rel_s-o["alert_time_rel_s"]) if label_maturity_rel_s is not None and o["outcome"]=="true_alert" else None
+    return out,missed,pending
