@@ -39,3 +39,8 @@ def calibration_error(y,p,bins=10):
         idx=[i for i in range(len(y)) if b/bins<=p[i]<(b+1)/bins or (b==bins-1 and p[i]==1.0)]
         if idx: total+=len(idx)/len(y)*abs(sum(y[i] for i in idx)/len(idx)-sum(p[i] for i in idx)/len(idx))
     return total
+
+def alert_precision_from_outcomes(outcomes):
+    scored=[o for o in outcomes if o["outcome"]!="pending_labels"]
+    if not scored: return None
+    return sum(1 for o in scored if o["outcome"]=="true_alert")/len(scored)
