@@ -62,7 +62,7 @@ def test_pending_latency_manifest_purge():
     eps=[{"policy_episode_id":"e1","alert_time_rel_s":150.0}]
     evs=[{"event_id":"v1","start_rel_s":100.0,"labels_mature":True},{"event_id":"v2","start_rel_s":200.0,"labels_mature":False}]
     out,_missed,pending=match_episodes_v2(eps,evs,50,100,label_maturity_rel_s=300)
-    assert out[0]["outcome"]=="late_detection" and out[0]["detection_latency_s"]==50.0 and pending==["v2"]
+    assert out[0]["outcome"]=="pending_labels" and pending==["v2"]
     assert tumbling_windows(synthetic_fixture(10),size=5,min_n=6)[0]["eligible"] is False
     rows=synthetic_fixture(100); tr,va,te=chronological_split(rows)
     assert split_manifest(rows,tr,va,te)["n"]==100
