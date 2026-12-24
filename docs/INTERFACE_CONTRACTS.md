@@ -22,3 +22,17 @@ Zero alerts => precision undefined (not 1.0); zero events => recall undefined; n
 
 ## Waivers/deferrals (P1)
 Deferred to Sprint 2/3: per-event maturity time (global used now), window UUID/status, split equal-timestamp/duplicate-entity checks, API payload-hash/auth, monitoring-summary alert semantics = non-scoring synthetic convenience only, lockfile reproducibility, CI (Workflows permission blocker, repo-owner authorization).
+
+## Additional schemas
+- ModelMetadata: model_version(str), feature_schema_version(str), trained_split_id(str), calibration_method(str|null)
+- FeatureSchema: version(str), features[{name,kind,nullable}], target(str), leakage_excluded[str]
+- ReferenceProfile: reference_profile_id, model_version, frozen statistics per feature, psi_bins, mmd_bandwidth
+- DriftResult: detector(str), statistic(float), threshold(float), fired(bool), window_id
+- PerformanceEstimate: estimator(str), estimated_metric(float), ci_low/high(float|null), provenance
+- LabelSnapshot: event_id, coverage(float), labels_mature(bool), snapshot_time_rel_s (append-only)
+- AlertFiring: alert_firing_id, policy_episode_id, incident_group_id(display-only)
+- ExperimentRecord: experiment_id, protocol_id, seed_set[int] (>=3), config_hash, metrics (undefined=null+reason)
+- RevisionRow: supersedes_id, revision(int)
+Protocol record fields: protocol_id, version, baseline, metric_direction, boundaries [start,end) inclusive start, eligibility, config_hash.
+Pending ordering: (1) true mature, (2) pending plausible-true, (3) late mature, (4) false alarm; one-to-one pending assignment with pending_event_id.
+Waivers add: window duration filtering, split manifest hash scope, API version/output/envelope, metrics residue, feature-schema enforcement, fixture ID reuse — deferred Sprint 2/3 with rationale: non-blocking for Sprint 1 foundation, tracked in DONE_AND_NOT_DONE.md.
