@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+
+def tumbling_windows(rows, size):
+    rows=sorted(rows,key=lambda r:r["event_time_rel_s"]); out=[]
+    for i in range(0,len(rows),size):
+        chunk=rows[i:i+size]
+        out.append({"window_id":f"w{i//size}","start_rel_s":chunk[0]["event_time_rel_s"],
+                    "end_rel_s":chunk[-1]["event_time_rel_s"],"n":len(chunk),"rows":chunk})
+    return out
+def monitored_duration_s(windows):
+    # union of [start,end) intervals, no double-counting overlaps
+    iv=sorted((w["start_rel_s"],w["end_rel_s"]) for w in windows); total=0.0; cs=ce=None
+    for s,e in iv:
+        if cs is None: cs,ce=s,e
+        elif s<=ce: ce=max(ce,e)
+        else: total+=ce-cs; cs,ce=s,e
+    if cs is not None: total+=ce-cs
+    return total
+def match_episodes(episodes,events,horizon_s,late_horizon_s):
+    """Per-policy independent one-to-one matching, deterministic greedy earliest-eligible."""
+    eps=sorted(episodes,key=lambda e:(e["alert_time_rel_s"],e["policy_episode_id"]))
+    evs=sorted(events,key=lambda e:e["start_rel_s"]); used=set(); out=[]
+    for ep in eps:
+        match=None; outcome="false_alarm"
+        for ev in evs:  # true-alert priority over late, regardless of scan order
+            if ev["event_id"] in used: continue
+            if ev["start_rel_s"]-horizon_s <= ep["alert_time_rel_s"] < ev["start_rel_s"]:
+                match=ev; outcome="true_alert"; break
+        if match is None:
+            for ev in evs:
+                if ev["event_id"] in used: continue
+                if ev["start_rel_s"] <= ep["alert_time_rel_s"] <= ev["start_rel_s"]+late_horizon_s:
+                    match=ev; outcome="late_detection"; break
+        if match: used.add(match["event_id"])
+        out.append({**ep,"matched_event_id":match["event_id"] if match else None,"outcome":outcome,
+                    "lead_time_s":(match["start_rel_s"]-ep["alert_time_rel_s"]) if match and outcome=="true_alert" else None})
+    true_matched={o["matched_event_id"] for o in out if o["outcome"]=="true_alert"}
+    missed=[e["event_id"] for e in evs if e["event_id"] not in true_matched]
+    return out,missed
