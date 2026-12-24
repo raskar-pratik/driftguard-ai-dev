@@ -130,4 +130,4 @@ def test_freed_match():
     evs=[{"event_id":"m","start_rel_s":100,"labels_mature":True},{"event_id":"p","start_rel_s":110,"labels_mature":False}]
     out,_missed,_pend=match_episodes_v2(eps,evs,20,20)
     # a claims pending (freed m), b re-offered m as late
-    assert {o["policy_episode_id"]:o["outcome"] for o in out}["b"] in ("late_detection","pending_labels","true_alert")
+    b=next(o for o in out if o["policy_episode_id"]=="b"); assert b["outcome"]=="late_detection" and b["matched_event_id"]=="m"
