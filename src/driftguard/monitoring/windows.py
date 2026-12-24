@@ -42,8 +42,12 @@ def match_episodes(episodes,events,horizon_s,late_horizon_s):
 def match_episodes_v2(episodes,events,horizon_s,late_horizon_s,label_maturity_rel_s=None):
     """Pending events (labels not mature) excluded from denominators; latency/lead-to-maturity."""
     mature=[e for e in events if e.get("labels_mature",True)]
-    pending=[e["event_id"] for e in events if not e.get("labels_mature",True)]
+    pend=[e for e in events if not e.get("labels_mature",True)]
+    pending=[e["event_id"] for e in pend]
     out,missed=match_episodes(episodes,mature,horizon_s,late_horizon_s)
+    for o in out:  # episodes matching pending events are pending, not false alarms
+        if o["outcome"]=="false_alarm" and any(e["start_rel_s"]-horizon_s<=o["alert_time_rel_s"]<=e["start_rel_s"]+late_horizon_s for e in pend):
+            o["outcome"]="pending_labels"
     starts={e["event_id"]:e["start_rel_s"] for e in mature}
     for o in out:
         o["detection_latency_s"]=(o["alert_time_rel_s"]-starts[o["matched_event_id"]]) if o["outcome"]=="late_detection" else None
