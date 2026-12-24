@@ -29,3 +29,6 @@ Updated: 2026-12-24 evening | Repo: https://github.com/raskar-pratik/driftguard-
 
 ## Rules
 Synthetic labelled only, no fabricated results, test untouched Week 11, validation-only thresholds, weekly log Sun 18:00.
+
+## Sprint 2 update 2026-12-24
+App factory, temp DB tests, restart recovery, duplicate handling, freed-match fix, detectors KS/PSI/MMD, CBPE, alert policies. 18 tests. CI local only (Workflows permission). Remote per-file, local history not preserved remotely.
