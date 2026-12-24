@@ -34,5 +34,9 @@ Deferred to Sprint 2/3: per-event maturity time (global used now), window UUID/s
 - ExperimentRecord: experiment_id, protocol_id, seed_set[int] (>=3), config_hash, metrics (undefined=null+reason)
 - RevisionRow: supersedes_id, revision(int)
 Protocol record fields: protocol_id, version, baseline, metric_direction, boundaries [start,end) inclusive start, eligibility, config_hash.
-Pending ordering: (1) true mature, (2) pending plausible-true, (3) late mature, (4) false alarm; one-to-one pending assignment with pending_event_id.
+Pending ordering five steps: (1) true mature, (2) pending plausible-true, (3) pending plausible-late, (4) late mature, (5) false alarm; one-to-one pending assignment with pending_event_id.
 Waivers add: window duration filtering, split manifest hash scope, API version/output/envelope, metrics residue, feature-schema enforcement, fixture ID reuse — deferred Sprint 2/3 with rationale: non-blocking for Sprint 1 foundation, tracked in DONE_AND_NOT_DONE.md.
+PredictionOut extra: calibration_method(str|null), threshold(float), latency_ms(float|null), warnings[str].
+AlertEpisode extra: policy_id, severity, status, evidence, dedup_key, created_at_utc.
+DegradationEvent extra: window_ids, baseline_metric, delta, status.
+Waivers itemised: each deferred item rationale=non-blocking Sprint1, expiry=Sprint2/3 gate, tracked DONE_AND_NOT_DONE.md. E2E state-dependence waived until app-factory refactor Sprint2.
