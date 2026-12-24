@@ -40,3 +40,9 @@ PredictionOut extra: calibration_method(str|null), threshold(float), latency_ms(
 AlertEpisode extra: policy_id, severity, status, evidence, dedup_key, created_at_utc.
 DegradationEvent extra: window_ids, baseline_metric, delta, status.
 Waivers itemised: each deferred item rationale=non-blocking Sprint1, expiry=Sprint2/3 gate, tracked DONE_AND_NOT_DONE.md. E2E state-dependence waived until app-factory refactor Sprint2.
+
+## Types/nullability (all schemas)
+Required fields non-null unless marked |null. IDs str UUID. Times float rel_s / str UTC. Probabilities float [0,1]. Counts int>=0.
+Horizon inclusivity: true window [start-horizon, start), late window [start, start+late_horizon], pending plausible range [start-horizon, start+late_horizon].
+Single EvaluationProtocol record (authoritative, supersedes earlier duplicates): protocol_id, version, horizon_s, late_horizon_s, delta, floor, D, coverage_C, baseline, metric_direction, min_recall, max_false_alarms_per_month, month_convention, eligibility, config_hash.
+Per-item waivers: (1) per-event maturity — global now, expiry Sprint3; (2) window UUID/status — Sprint2; (3) split duplicates — Sprint2; (4) API auth/payload-hash — Sprint2; (5) lockfile — Sprint2; (6) CI — repo-owner Workflows permission; (7) E2E state — app-factory Sprint2. Each rationale: non-blocking Sprint1 foundation.
