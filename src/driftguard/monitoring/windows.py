@@ -45,12 +45,23 @@ def match_episodes_v2(episodes,events,horizon_s,late_horizon_s,label_maturity_re
     pend=[e for e in events if not e.get("labels_mature",True)]
     pending=[e["event_id"] for e in pend]
     out,missed=match_episodes(episodes,mature,horizon_s,late_horizon_s)
-    claimed=set()
-    for o in out:  # pending priority: plausible true match vs pending => pending (even over late)
+    claimed=set(); freed=set()
+    for o in out:
         for e in pend:
             if e["event_id"] in claimed: continue
             if e["start_rel_s"]-horizon_s<=o["alert_time_rel_s"]<=e["start_rel_s"]+late_horizon_s and o["outcome"] in ("false_alarm","late_detection"):
+                if o["matched_event_id"]: freed.add(o["matched_event_id"])
                 o["outcome"]="pending_labels"; o["pending_event_id"]=e["event_id"]; o["matched_event_id"]=None; claimed.add(e["event_id"]); break
+    # freed mature matches re-offered to remaining false alarms (deterministic)
+    for o in out:
+        if o["outcome"]!="false_alarm": continue
+        for ev in mature:
+            if ev["event_id"] not in freed: continue
+            if ev["start_rel_s"]-horizon_s<=o["alert_time_rel_s"]<ev["start_rel_s"]:
+                o["outcome"]="true_alert"; o["matched_event_id"]=ev["event_id"]; o["lead_time_s"]=ev["start_rel_s"]-o["alert_time_rel_s"]; freed.discard(ev["event_id"]); break
+            if ev["start_rel_s"]<=o["alert_time_rel_s"]<=ev["start_rel_s"]+late_horizon_s:
+                o["outcome"]="late_detection"; o["matched_event_id"]=ev["event_id"]; freed.discard(ev["event_id"]); break
+    missed=[e["event_id"] for e in mature if e["event_id"] not in {o["matched_event_id"] for o in out if o["outcome"]=="true_alert"}]
     starts={e["event_id"]:e["start_rel_s"] for e in mature}
     for o in out:
         o["detection_latency_s"]=(o["alert_time_rel_s"]-starts[o["matched_event_id"]]) if o["outcome"]=="late_detection" else None
