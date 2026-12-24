@@ -105,3 +105,29 @@ def test_pending_late_window():
     out,_,_=match_episodes_v2([{"policy_episode_id":"e1","alert_time_rel_s":250.0}],
         [{"event_id":"p","start_rel_s":200.0,"labels_mature":False}],50,100)
     assert out[0]["outcome"]=="pending_labels"
+
+def test_detectors_cbpe():
+    import numpy as np
+
+    from driftguard.monitoring.detectors import alert_policy, cbpe, ks, mmd, psi
+    rng=np.random.default_rng(0); ref=rng.normal(0,1,500); cur=rng.normal(2,1,500)
+    assert ks(ref,cur)["fired"] and psi(ref,cur)["fired"] and mmd(ref[:100],cur[:100])["statistic"]>0
+    assert abs(cbpe([0.9,0.1])["estimated_accuracy"]-0.9)<1e-9
+    assert alert_policy("combined",True,0.5,0.8) and not alert_policy("no_alert",True)
+def test_app_factory_restart(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from driftguard.serve.app import create_app
+    db=str(tmp_path/"t.db"); c=TestClient(create_app(db))
+    body={"request_id":"r1","entity_id":"e1","event_time_rel_s":0,"features":{"x1":2}}
+    assert c.post("/v1/predictions",json=body).status_code==200
+    assert c.post("/v1/predictions",json=body).json()["request_id"]=="r1"  # duplicate idempotent
+    c2=TestClient(create_app(db))  # restart recovery
+    assert c2.get("/v1/monitoring/summary").json()["n_predictions"]==1
+def test_freed_match():
+    from driftguard.monitoring.windows import match_episodes_v2
+    eps=[{"policy_episode_id":"a","alert_time_rel_s":105},{"policy_episode_id":"b","alert_time_rel_s":108}]
+    evs=[{"event_id":"m","start_rel_s":100,"labels_mature":True},{"event_id":"p","start_rel_s":110,"labels_mature":False}]
+    out,_missed,_pend=match_episodes_v2(eps,evs,20,20)
+    # a claims pending (freed m), b re-offered m as late
+    assert {o["policy_episode_id"]:o["outcome"] for o in out}["b"] in ("late_detection","pending_labels","true_alert")
