@@ -73,3 +73,18 @@ def test_pending_episode_not_false_alarm():
     out,_,_=match_episodes_v2([{"policy_episode_id":"e9","alert_time_rel_s":190.0}],
         [{"event_id":"v2","start_rel_s":200.0,"labels_mature":False}],50,100)
     assert out[0]["outcome"]=="pending_labels"
+
+def test_sprint2_e2e_replay():
+    import os
+    os.environ["DRIFTGUARD_DB"]=":memory:"
+    from fastapi.testclient import TestClient
+
+    from driftguard.data.core import synthetic_fixture
+    from driftguard.serve.app import app
+    c=TestClient(app)
+    for i,r in enumerate(synthetic_fixture(20,seed=7,shift=2.0)):
+        resp=c.post("/v1/predictions",json={"request_id":f"e2e-{i}","entity_id":r["entity_id"],"event_time_rel_s":r["event_time_rel_s"],"features":r["features"]})
+        assert resp.status_code==200 and resp.json()["synthetic"] is True
+    s=c.get("/v1/monitoring/summary").json()
+    assert s["n_predictions"]>=20 and s["alert"] is True
+    assert c.get("/ready").json()["db"]=="ok"
