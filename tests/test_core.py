@@ -93,3 +93,9 @@ def test_precision_excludes_pending():
     from driftguard.evaluate.metrics import alert_precision_from_outcomes
     assert alert_precision_from_outcomes([{"outcome":"true_alert"},{"outcome":"pending_labels"}])==1.0
     assert alert_precision_from_outcomes([{"outcome":"pending_labels"}]) is None
+
+def test_pending_priority_over_late():
+    from driftguard.monitoring.windows import match_episodes_v2
+    out,_,_=match_episodes_v2([{"policy_episode_id":"e1","alert_time_rel_s":150.0}],
+        [{"event_id":"m","start_rel_s":100.0,"labels_mature":True},{"event_id":"p","start_rel_s":180.0,"labels_mature":False}],50,100)
+    assert out[0]["outcome"]=="pending_labels" and out[0]["pending_event_id"]=="p"
