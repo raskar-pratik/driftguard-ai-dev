@@ -24,7 +24,8 @@ protocol_id, version, approved_by str, frozen_at_utc str, matching_algorithm_ver
 
 ## Matching (five steps, boundaries)
 True [start-horizon,start); late [start,start+late]; pending plausible [start-horizon,start+late].
-Order: 1 true mature, 2 pending plausible-true, 3 pending plausible-late, 4 late mature, 5 false alarm. One-to-one per policy, deterministic earliest; pending contention: earliest alert_time then policy_episode_id claims pending event; freed mature match returns to pool for other episodes. Pending excluded from denominators (alert_precision_from_outcomes). Missed=no true alert (early-recall). Zero alerts precision undefined; zero events recall undefined.
+Order: 1 true mature, 2 pending plausible-true, 3 pending plausible-late, 4 late mature, 5 false alarm. One-to-one per policy, deterministic earliest; pending contention: earliest alert_time then policy_episode_id claims pending event; freed mature match NOT returned to pool in Sprint1 (limitation, expiry Sprint2; re-score on maturity). Pending excluded from denominators (alert_precision_from_outcomes). Missed=no true alert (early-recall). Zero alerts precision undefined; zero events recall undefined.
 
-## Waivers (owner ML_LEAD unless noted, rationale non-blocking Sprint1)
+## Waivers (owner ML_LEAD unless noted)
+9 duration filtering Sprint2; 10 manifest scope Sprint2; 11 API envelope Sprint2; 12 metrics residue Sprint2; 13 feature-schema enforcement Sprint2; 14 fixture reuse Sprint2. Each: rationale specific item non-blocking foundation, expiry as stated.
 1 per-event maturity (global now) expiry Sprint3; 2 window UUID/status Sprint2; 3 split duplicates Sprint2; 4 API auth/payload-hash Sprint2; 5 lockfile Sprint2; 6 CI owner Pratik, Workflows permission; 7 E2E state-dependence, app-factory Sprint2; 8 monitoring summary non-scoring synthetic only.
