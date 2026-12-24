@@ -67,3 +67,9 @@ def test_pending_latency_manifest_purge():
     rows=synthetic_fixture(100); tr,va,te=chronological_split(rows)
     assert split_manifest(rows,tr,va,te)["n"]==100
     assert len(purge_embargo(tr,va,embargo_s=10**9))==0
+
+def test_pending_episode_not_false_alarm():
+    from driftguard.monitoring.windows import match_episodes_v2
+    out,_,_=match_episodes_v2([{"policy_episode_id":"e9","alert_time_rel_s":190.0}],
+        [{"event_id":"v2","start_rel_s":200.0,"labels_mature":False}],50,100)
+    assert out[0]["outcome"]=="pending_labels"
