@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 app=FastAPI(title="DriftGuard AI (provisional)")
 _db=sqlite3.connect(os.environ.get("DRIFTGUARD_DB","driftguard.db"),check_same_thread=False)
-_db.execute("CREATE TABLE predictions(request_id TEXT PRIMARY KEY, entity_id TEXT, proba_positive REAL, payload TEXT)")
+_db.execute("CREATE TABLE IF NOT EXISTS predictions(request_id TEXT PRIMARY KEY, entity_id TEXT, proba_positive REAL, payload TEXT)")
 class PredictionIn(BaseModel):
     schema_version: str="0.3.1"; request_id: str; entity_id: str
     event_time_rel_s: float; feature_schema_version: str="synthetic-v1"
