@@ -49,8 +49,8 @@ def match_episodes_v2(episodes,events,horizon_s,late_horizon_s,label_maturity_re
     for o in out:  # pending priority: plausible true match vs pending => pending (even over late)
         for e in pend:
             if e["event_id"] in claimed: continue
-            if e["start_rel_s"]-horizon_s<=o["alert_time_rel_s"]<e["start_rel_s"] and o["outcome"] in ("false_alarm","late_detection"):
-                o["outcome"]="pending_labels"; o["pending_event_id"]=e["event_id"]; claimed.add(e["event_id"]); break
+            if e["start_rel_s"]-horizon_s<=o["alert_time_rel_s"]<=e["start_rel_s"]+late_horizon_s and o["outcome"] in ("false_alarm","late_detection"):
+                o["outcome"]="pending_labels"; o["pending_event_id"]=e["event_id"]; o["matched_event_id"]=None; claimed.add(e["event_id"]); break
     starts={e["event_id"]:e["start_rel_s"] for e in mature}
     for o in out:
         o["detection_latency_s"]=(o["alert_time_rel_s"]-starts[o["matched_event_id"]]) if o["outcome"]=="late_detection" else None
