@@ -99,3 +99,9 @@ def test_pending_priority_over_late():
     out,_,_=match_episodes_v2([{"policy_episode_id":"e1","alert_time_rel_s":150.0}],
         [{"event_id":"m","start_rel_s":100.0,"labels_mature":True},{"event_id":"p","start_rel_s":180.0,"labels_mature":False}],50,100)
     assert out[0]["outcome"]=="pending_labels" and out[0]["pending_event_id"]=="p"
+
+def test_pending_late_window():
+    from driftguard.monitoring.windows import match_episodes_v2
+    out,_,_=match_episodes_v2([{"policy_episode_id":"e1","alert_time_rel_s":250.0}],
+        [{"event_id":"p","start_rel_s":200.0,"labels_mature":False}],50,100)
+    assert out[0]["outcome"]=="pending_labels"
