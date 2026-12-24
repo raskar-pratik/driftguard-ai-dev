@@ -46,3 +46,16 @@ def synthetic_fixture(n=300, seed=42, shift=0.0):
         rows.append({"entity_id":f"syn-{i}","event_time_rel_s":float(i*60),
                      "features":{"x1":x,"x2":rng.gauss(0,1)},"label":y,"synthetic":True})
     return rows
+
+def split_manifest(rows,train,val,test):
+    import hashlib
+    import json
+    def h(part): return hashlib.sha256(json.dumps([r["entity_id"] for r in part]).encode()).hexdigest()[:16]
+    return {"n":len(rows),"train":len(train),"validation":len(val),"test":len(test),
+            "hashes":{"train":h(train),"validation":h(val),"test":h(test)},
+            "boundaries_rel_s":[train[-1]["event_time_rel_s"] if train else None,val[-1]["event_time_rel_s"] if val else None]}
+def purge_embargo(train,val,embargo_s=0):
+    """Drop train rows within embargo_s before validation start (leakage safeguard)."""
+    if not val or embargo_s<=0: return train
+    cut=val[0]["event_time_rel_s"]-embargo_s
+    return [r for r in train if r["event_time_rel_s"]<cut]
