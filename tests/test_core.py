@@ -88,3 +88,8 @@ def test_sprint2_e2e_replay():
     s=c.get("/v1/monitoring/summary").json()
     assert s["n_predictions"]>=20 and s["alert"] is True
     assert c.get("/ready").json()["db"]=="ok"
+
+def test_precision_excludes_pending():
+    from driftguard.evaluate.metrics import alert_precision_from_outcomes
+    assert alert_precision_from_outcomes([{"outcome":"true_alert"},{"outcome":"pending_labels"}])==1.0
+    assert alert_precision_from_outcomes([{"outcome":"pending_labels"}]) is None
