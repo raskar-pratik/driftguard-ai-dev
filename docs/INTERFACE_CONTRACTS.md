@@ -1,0 +1,41 @@
+# Interface Contracts v0.3 — CONSOLIDATED DRAFT FOR HUMAN APPROVAL
+Supersedes v0.1 (ML Lead) and incorporates Ember v0.2 + ADRs. Owners: ML_LEAD (scientific semantics), ENGINEERING_LEAD (schemas/persistence). No silent changes; version bump + both-agent review required.
+
+## Global rules
+- schema_version on every payload; UUID ids; lowercase enums; probabilities in [0,1]; explicit nullability (unknown = null, never 0/-1); error envelope {error:{code,message,details,request_id}}.
+- TIME: system timestamps = UTC ISO-8601 (created_at, computed_at). Dataset event time = `event_time_rel_s` (relative seconds, e.g. IEEE-CIS TransactionDT) + `event_time_origin` description; NEVER presented as calendar time. Window start/end carry both rel_s and, only if a real epoch exists, UTC.
+- Domain-neutral names: entity_id (not transaction_id), proba_positive (not proba_fraud), positive_label_name in model metadata.
+- Immutable records: predictions, drift results, estimates, experiment records append-only; state changes = new revision rows {revision_id, supersedes_id, reason, actor, created_at}. No in-place mutation of scored records.
+- Thresholds/calibration/alert parameters selected on VALIDATION only, frozen with version+config_hash before test. Any change = new version, re-scoring kept alongside old.
+
+## Schemas
+Prediction input: {schema_version, request_id(idempotency), entity_id, event_time_rel_s, feature_schema_version, features(typed; missing/unexpected behaviour fixed per schema version)}
+Prediction output: {schema_version, request_id, entity_id, model_version, calibration_version, threshold, threshold_version, proba_positive, predicted_label, latency_ms, warnings[]}
+Model metadata: {schema_version, model_version, positive_label_name, artifact_hash, git_commit, dataset_version, split_id, seed, config_hash, feature_schema_version, reference_window_id, reference_profile_id, calibration_method, calibration_version, library_versions, training_window_rel{start_s,end_s}, trained_at_utc, metrics_ref}
+Feature schema: {feature_schema_version, features:[{name,type,nullable,allowed_values?,range?,missing_policy}], target_name, leakage_excluded:[names+reason]}
+Monitoring window: {schema_version, window_id, model_version, reference_window_id, window_type:tumbling|sliding, start_rel_s, end_rel_s, n, min_n, status:open|closed|insufficient_data, close_reason:count_reached|time_elapsed|manual|null}
+Frozen reference profile: {reference_profile_id, model_version, reference_window_id, psi_bins, mmd_reference_sample_ref, mmd_seed, summary_stats, created_at_utc} — frozen per model version.
+Drift result: {schema_version, drift_result_id, window_id, detector:ks|psi|mmd|threshold, feature|null, statistic, effect_size|null, direction|null, p_value|null, p_value_adjusted|null (multiple-testing method named), threshold, threshold_version, fired, n_reference, n_current, detector_params, reference_profile_id, computed_at_utc}
+Performance estimate: {schema_version, estimate_id, window_id, method:cbpe|atc, metric_name, estimated_metric, ci_low, ci_high, ci_method, n, threshold_version, calibration_version, computed_at_utc}
+Label availability (separate from estimate): {window_id, label_coverage, labels_available_at_rel_s|null, labels_mature:bool, maturity_rule_version, actual_metric|null (null until coverage>=C), actual_metric_computed_at_utc|null}
+  - Availability = fraction of window labels arrived. Maturity = coverage>=C AND delay rule satisfied. Simulated delay schedules labelled simulated:true with schedule version.
+Ground-truth degradation event (independent of alerts): {event_id, definition_version, start_window_id, end_window_id|null, metric_name, baseline_value, observed_value, delta, floor|null, consecutive_windows, label_coverage_at_detection, status:confirmed|unresolved_labels}
+  - Definition (pre-registered, versioned): actual metric at coverage>=C falls >=delta below baseline (or below floor F) for >=D consecutive mature windows.
+Alert episode (per policy): {schema_version, alert_id, episode_id, window_id, policy:threshold|statistical|performance|combined, policy_version, policy_config_hash, severity, status:open|acknowledged|resolved|suppressed, evidence_refs:[{kind,id}], deduplication_key, created_at_utc, updated_at_utc}
+  - Deduplication/cooldown/hysteresis applied INDEPENDENTLY per policy; episodes never merged across policies for scoring. Cross-policy grouping, if shown in UI, is display-only.
+Alert evaluation (per policy, one-to-one matching): {episode_id, policy, definition_version, matched_event_id|null, outcome:true_alert|false_alarm|late_detection|pending_labels, lead_time_s|null (vs event start), detection_latency_s|null (vs event start, late), lead_time_vs_label_maturity_s|null, evaluated_at_utc}
+  - Matching: each policy scored independently; one episode matches at most one event, one event matched by at most one episode per policy (earliest eligible episode within horizon H before event start = true; first episode after event start within late horizon = late_detection, not true). Unmatched episodes = false alarms. Events with no matched episode = missed detections. Pending labels = unresolved, excluded from denominators until mature, reported separately.
+Experiment record (immutable): {schema_version, experiment_id, status, hypothesis, primary_metric (declared pre-run), definition_version, config, config_hash, dataset_version, split_id, seed, code_version, library_versions, metrics, artifact_refs, runtime_s, memory_mb, notes, created_at_utc}
+
+## Metric families (never conflated)
+1. Model-prediction: AUPRC (primary for imbalanced), precision/recall/F1 at frozen threshold, Brier, calibration error. >=3 seeds, mean+spread.
+2. Performance-estimation: estimated vs actual error (MAE/bias), CI coverage, by shift scenario incl. confident-but-wrong concept drift.
+3. Alert-policy: PRIMARY alert-episode precision (true episodes/all episodes per policy) subject to pre-registered minimum event recall + max false alarms per equivalent monitoring month; event recall, missed, late, lead time, false-alarm rate. Zero alerts => precision UNDEFINED (not 1.0), recall 0 if events exist; zero events => recall UNDEFINED, precision 0 if alerts exist; both zero => report counts only, no superiority claim. Denominators always shown. Never-alert policy cannot win.
+All policies run over identical eligible windows and identical information availability (labels only when mature).
+
+## v0.3.1 amendments (from ENGINEERING_LEAD cross-review 2026-12-24; pending re-review + human approval)
+P0-1 Alert time basis: every alert episode/firing carries alert_time_rel_s (dataset-relative, replay time) AND created_at_utc (system). Lead time/latency computed ONLY in rel_s.
+P0-2 Episode identity: policy_episode_id (per-policy, scored), alert_firing_id (each firing within episode), incident_group_id (display-only cross-policy, never scored).
+P0-3 Immutable evaluation protocol record: {protocol_id, version, H, late_horizon, D, C, delta, floor, min_event_recall, max_false_alarms_per_month, month_convention (rel_s per equivalent month, defined explicitly), matching_algorithm_version, created_at_utc, approved_by}. No scoring without protocol_id.
+P1: deterministic matching algorithm specified in protocol (greedy earliest-eligible, tie-break by alert_time_rel_s then policy_episode_id); window eligibility + denominators recorded per policy run; label availability = append-only snapshots; degradation-event merging rule in protocol; experiment seed_set[] (>=3) not single seed; policy_config resolvable by hash to full config; fit_split_id on every fitted artefact (preprocessing/calibration/threshold) with leakage guard test; estimate provenance (input window, model/calibration/threshold versions, code version); idempotency keys + NaN/Infinity rejected in JSON; reference profile structured (bins/sample refs hashed); drift fired = statistic vs frozen threshold only, p-values reported not gating unless protocol says so; revision rows supersede, never mutate.
+Dependency note: candidate pins NOT installed, co-installability unproven, verify at lock time. CBPE implemented directly; NannyML optional isolated cross-check only (conflict risk).
