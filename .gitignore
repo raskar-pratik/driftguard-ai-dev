@@ -2,4 +2,8 @@
 __pycache__/
 *.pyc
 data/raw/
+*.csv
+*.zip
 .env
+driftguard.db
+*.db
