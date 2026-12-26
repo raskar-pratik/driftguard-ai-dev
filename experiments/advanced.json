@@ -1,0 +1,74 @@
+{
+ "logistic_42": {
+  "uncal": {
+   "auprc": 0.0907,
+   "auroc": 0.6736,
+   "brier": 0.213
+  },
+  "isotonic": {
+   "auprc": 0.0871,
+   "auroc": 0.6742,
+   "brier": 0.0321
+  }
+ },
+ "logistic_43": {
+  "uncal": {
+   "auprc": 0.0907,
+   "auroc": 0.6736,
+   "brier": 0.213
+  },
+  "isotonic": {
+   "auprc": 0.0871,
+   "auroc": 0.6742,
+   "brier": 0.0321
+  }
+ },
+ "logistic_44": {
+  "uncal": {
+   "auprc": 0.0907,
+   "auroc": 0.6736,
+   "brier": 0.213
+  },
+  "isotonic": {
+   "auprc": 0.0871,
+   "auroc": 0.6742,
+   "brier": 0.0321
+  }
+ },
+ "lightgbm_42": {
+  "uncal": {
+   "auprc": 0.1479,
+   "auroc": 0.7717,
+   "brier": 0.1411
+  },
+  "isotonic": {
+   "auprc": 0.1418,
+   "auroc": 0.7716,
+   "brier": 0.0312
+  }
+ },
+ "lightgbm_43": {
+  "uncal": {
+   "auprc": 0.1466,
+   "auroc": 0.7717,
+   "brier": 0.1423
+  },
+  "isotonic": {
+   "auprc": 0.1376,
+   "auroc": 0.7706,
+   "brier": 0.0312
+  }
+ },
+ "lightgbm_44": {
+  "uncal": {
+   "auprc": 0.1493,
+   "auroc": 0.7742,
+   "brier": 0.1405
+  },
+  "isotonic": {
+   "auprc": 0.1419,
+   "auroc": 0.7748,
+   "brier": 0.0311
+  }
+ }
+}
