@@ -1,0 +1,46 @@
+name: release evidence
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  network-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start authenticated local demo
+        run: |
+          mkdir -p experiments/generated models/local
+          KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
+          echo "::add-mask::$KEY"
+          echo "DRIFTGUARD_API_KEY=$KEY" >> "$GITHUB_ENV"
+          DRIFTGUARD_API_KEY="$KEY" docker compose up --build -d --wait --wait-timeout 120
+      - name: Verify runtime boundary and loopback network
+        run: |
+          set -euo pipefail
+          test "$(docker compose exec -T api id -u)" != 0
+          test "$(docker compose exec -T dashboard id -u)" != 0
+          curl --fail http://127.0.0.1:8501/_stcore/health
+          python scripts/network_release_probe.py --requests 250 | tee network-evidence.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-network-evidence
+          path: network-evidence.json
+      - if: always()
+        run: docker compose down -v
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pip-audit
+      - name: Audit pinned dependencies
+        run: pip-audit --strict --no-deps --disable-pip -r requirements.lock.txt --format json -o dependency-audit.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-evidence
+          path: dependency-audit.json
