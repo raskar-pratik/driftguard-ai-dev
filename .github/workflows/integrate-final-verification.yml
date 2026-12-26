@@ -1,4 +1,4 @@
-name: integrate final verification
+name: integrate strict evidence gates
 on:
   push:
     branches: [release/guarded-integration]
@@ -6,38 +6,35 @@ on:
 permissions:
   contents: read
 jobs:
-  apply:
+  integrate:
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify staged patch and exact target
+      - name: Verify patch hash and exact release target
         run: |
           set -euo pipefail
-          cp DriftGuard_final_verification.patch /tmp/final-verification.patch
-          echo '1d4b65b390e256194731aea6e11e03d0b0111c2b13879fa10cc9c93d871d611e  /tmp/final-verification.patch' | sha256sum -c -
+          cp DriftGuard_evidence_gates.patch /tmp/evidence-gates.patch
+          echo 'd5269f55f88cb1e2f68bcda32d313b992233285beceb08e8d766877d4941f3eb  /tmp/evidence-gates.patch' | sha256sum -c -
           git fetch origin release/verified-integration
-          test "$(git rev-parse origin/release/verified-integration)" = 11aeeecb60865e63dbb75ff788dca070c709b7e9
-          git switch -c final-verified origin/release/verified-integration
-          git apply --check --exclude=.github/workflows/release-evidence.yml /tmp/final-verification.patch
-          git apply --index --exclude=.github/workflows/release-evidence.yml /tmp/final-verification.patch
-      - name: Apply two lint-only corrections from first hosted run
-        run: |
-          sed -i 's/def one(i):/def one(i, tier=tier):/' scripts/network_release_probe.py
-          sed -i 's/a, manifest, record, cfg, artifacts = preflight/a, manifest, _record, cfg, artifacts = preflight/' src/driftguard/pipeline/week11.py
-          git add scripts/network_release_probe.py src/driftguard/pipeline/week11.py
+          test "$(git rev-parse origin/release/verified-integration)" = 2bf321ba6fac22474247bfc5d0a4dbe15244b1a2
+          git switch -c strict-evidence origin/release/verified-integration
+          git apply --check /tmp/evidence-gates.patch
+          git apply --index /tmp/evidence-gates.patch
       - run: pip install -r requirements.lock.txt
       - run: ruff check src tests dashboard scripts
       - run: python -m pytest -q
-      - name: Commit tested changes
+      - name: Verify all seed and scenario policy cells (synthetic only)
+        run: |
+          PYTHONPATH=src python -m driftguard.pipeline.release --mode synthetic --output /tmp/evidence-smoke.json
+          PYTHONPATH=src python scripts/verify_real_dashboard.py --aggregate /tmp/evidence-smoke.json --output /tmp/evidence-smoke-check.json --allow-synthetic-smoke
+      - name: Commit strictly tested changes only
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'feat: gate final evaluation and verify loopback HTTP security'
+          git commit -m 'feat: strengthen dashboard evidence and freeze every validation seed'
           git push origin HEAD:release/verified-integration
