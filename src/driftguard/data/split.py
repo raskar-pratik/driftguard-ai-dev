@@ -31,3 +31,13 @@ def manifest(times,ids):
 def assert_not_test(partition,purpose="fit"):
     if partition=="test": raise ValueError(f"leakage: test partition used for {purpose} before Week 11")
     if partition not in PARTITIONS: raise ValueError(f"unknown partition {partition}")
+
+EMBARGO_S=0  # rationale: label delay undefined until guide approval; purge hook below, value in manifest
+ALLOWED={ "fit":{"train"}, "preprocess":{"train"}, "calibrate":{"calibration"}, "threshold":{"validation"}, "evaluate":{"validation"} }
+def assert_allowed(partition,purpose):
+    if purpose not in ALLOWED: raise ValueError(f"unknown purpose {purpose}")
+    if partition not in ALLOWED[purpose]: raise ValueError(f"leakage: {purpose} on {partition}, allowed {ALLOWED[purpose]}")
+def purge(times,ids,boundary,embargo_s=EMBARGO_S):
+    if embargo_s<=0: return times,ids
+    pairs=[(t,i) for t,i in zip(times,ids) if t<boundary-embargo_s or t>=boundary]
+    return [p[0] for p in pairs],[p[1] for p in pairs]

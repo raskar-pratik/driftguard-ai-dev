@@ -218,3 +218,12 @@ def test_split_protocol_and_leakage_guard():
     import pytest
     with pytest.raises(ValueError): assert_not_test("test","threshold selection")
     assert_not_test("validation","threshold selection")
+
+def test_purpose_matrix_and_purge():
+    import pytest
+
+    from driftguard.data.split import assert_allowed, purge
+    assert_allowed("train","fit"); assert_allowed("calibration","calibrate"); assert_allowed("validation","threshold")
+    for part,purp in [("test","fit"),("validation","fit"),("train","threshold"),("test","evaluate")]:
+        with pytest.raises(ValueError): assert_allowed(part,purp)
+    t,_i=purge([0,90,99,100,110],[0,1,2,3,4],100,embargo_s=10); assert t==[0,100,110]
