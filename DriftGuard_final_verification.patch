@@ -1,0 +1,558 @@
+diff --git a/scripts/network_release_probe.py b/scripts/network_release_probe.py
+new file mode 100644
+index 0000000..9aa2c51
+--- /dev/null
++++ b/scripts/network_release_probe.py
+@@ -0,0 +1,91 @@
++"""Loopback-only synthetic HTTP verification; intentionally not a production SLA."""
++from __future__ import annotations
++
++import argparse
++import http.client
++import json
++import os
++import statistics
++import time
++import uuid
++from concurrent.futures import ThreadPoolExecutor
++
++
++def call(path, payload=None, *, auth=True, raw=None, port=8000):
++    headers = {"Content-Type": "application/json"}
++    if auth:
++        headers["Authorization"] = "Bearer " + os.environ["DRIFTGUARD_API_KEY"]
++    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
++    start = time.perf_counter()
++    try:
++        data = raw if raw is not None else None if payload is None else json.dumps(payload)
++        conn.request("GET" if data is None else "POST", path, body=data, headers=headers)
++        res = conn.getresponse()
++        body = res.read()
++        return res.status, json.loads(body), dict(res.getheaders()), 1000*(time.perf_counter()-start)
++    finally:
++        conn.close()
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--port", type=int, default=8000)
++    parser.add_argument("--requests", type=int, default=250)
++    args = parser.parse_args()
++    if not 20 <= args.requests <= 1000:
++        parser.error("20–1000 requests per concurrency tier")
++    if len(os.environ.get("DRIFTGUARD_API_KEY", "")) < 32:
++        parser.error("an ephemeral local API key is required")
++    prefix = uuid.uuid4().hex
++    def request(path, payload=None, **kwargs):
++        return call(path, payload, port=args.port, **kwargs)
++
++    def body(i):
++        return {"request_id": f"{prefix}-{i}", "entity_id": f"synthetic-{i}",
++                "event_time_rel_s": i, "features": {"x1": 0.7}}
++
++    path = "/v1/predictions"
++    summary = "/v1/monitoring/summary"
++    assert request("/health", auth=False)[0] == 200
++    assert request("/ready", auth=False)[1]["synthetic_fixture"] is True
++    assert request(summary, auth=False)[0] == 401
++    assert request(path, body(0), auth=False)[0] == 401
++    status, baseline, headers, _ = request(summary)
++    assert status == 200 and headers["x-content-type-options"] == "nosniff"
++    assert headers["cache-control"] == "no-store"
++    assert headers["referrer-policy"] == "no-referrer"
++    assert request(path, raw=b"x" * 65537)[0] == 413
++    assert request(path, raw=b'{"features":{"x1":NaN}}')[0] == 422
++    assert request(path, {**body(0), "feature_schema_version": "unknown"})[0] == 422
++    original = request(path, body(0))
++    assert original[0] == 200 and original[1]["synthetic"] is True
++    assert request(path, body(0))[1] == original[1]
++    assert request(path, {**body(0), "entity_id": "conflict"})[0] == 409
++    results = []
++    for tier, workers in enumerate((1, 4, 8, 16), start=1):
++        def one(i):
++            return request(path, body(tier*args.requests+i))
++        start = time.perf_counter()
++        with ThreadPoolExecutor(max_workers=workers) as pool:
++            responses = list(pool.map(one, range(args.requests)))
++        elapsed = time.perf_counter() - start
++        errors = sum(r[0] != 200 for r in responses)
++        durations = sorted(r[3] for r in responses)
++        results.append({"workers": workers, "requests": args.requests, "errors": errors,
++                        "requests_per_second": round(args.requests/elapsed, 2),
++                        "p50_ms": round(statistics.median(durations), 2),
++                        "p95_ms": round(durations[(95*len(durations)+99)//100-1], 2)})
++        if errors:
++            raise RuntimeError(f"{workers} workers: {errors} errors")
++    end = request(summary)[1]
++    persisted = end["n_predictions"] - baseline["n_predictions"]
++    if persisted != 4*args.requests+1:
++        raise RuntimeError("persistence or idempotency count mismatch")
++    print(json.dumps({"scope": "synthetic_loopback_http", "checks": {
++        "auth": "pass", "headers": "pass", "payload_limit": "pass", "malformed_json": "pass",
++        "schema": "pass", "idempotency": "pass", "persistence": "pass"},
++        "persisted": persisted, "results": results, "production_certified": False}, indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/driftguard/pipeline/week11.py b/src/driftguard/pipeline/week11.py
+new file mode 100644
+index 0000000..c188854
+--- /dev/null
++++ b/src/driftguard/pipeline/week11.py
+@@ -0,0 +1,206 @@
++"""One-shot final evaluation of frozen models. No training or tuning is permitted here.
++
++An actual guide-approved Week 11 window and private, hash-bound approval record are
++required. The preflight does not open the CSV; the execute path creates a receipt
++before the first test feature or label can be parsed. A receipt is not a signature
++or a cross-machine lock: academic custody of the one approved run is required.
++"""
++from __future__ import annotations
++
++import argparse
++import json
++from datetime import UTC, datetime
++from pathlib import Path
++
++import numpy as np
++import pandas as pd
++
++from driftguard.pipeline import release as r
++
++SCENARIOS = ("natural", "covariate", "missingness", "confident_wrong")
++
++
++def read(path):
++    return json.loads(Path(path).read_text())
++
++
++def instant(value):
++    result = datetime.fromisoformat(value)
++    if result.tzinfo is None or result.utcoffset() is None:
++        raise ValueError("approval dates require explicit timezone")
++    return result.astimezone(UTC)
++
++
++def preflight(approval_path, manifest_path, aggregate_path, config_path, models_root, now=None):
++    """Validate approval and artifacts without reading any dataset rows."""
++    a, manifest, record, cfg = map(read, (approval_path, manifest_path, aggregate_path, config_path))
++    required = ("approved_by", "approval_reference", "week11_start", "week11_end",
++                "approved_at", "manifest_hash", "validation_sha256", "release_source_sha256",
++                "evaluator_sha256", "protocol_hash", "model_metadata_sha256")
++    if a.get("academic_week") != 11 or any(not a.get(k) for k in required):
++        raise ValueError("genuine, complete Week 11 approval record required")
++    now = now or datetime.now(UTC)
++    start, end = instant(a["week11_start"]), instant(a["week11_end"])
++    if not instant(a["approved_at"]) <= now or not start <= now < end:
++        raise ValueError("outside the authorized Week 11 evaluation window")
++    if (end-start).total_seconds() > 7*86400:
++        raise ValueError("Week 11 approval window must not exceed seven days")
++    body = {k: v for k, v in manifest.items() if k not in {"config_hash", "config_hash_v2"}}
++    if (manifest.get("test_sealed_until") != "Week 11" or
++            r.digest(body) != manifest["config_hash_v2"] or
++            manifest["config_hash"] != manifest["config_hash_v2"] or
++            a["manifest_hash"] != manifest["config_hash_v2"]):
++        raise ValueError("manifest mismatch")
++    if (record.get("scope") != "real_validation" or record.get("final_test_sealed") is not True or
++            record.get("schema_version") != "rc-1" or
++            r.file_hash(aggregate_path) != a["validation_sha256"] or
++            record["manifest_hash"] != a["manifest_hash"] or
++            record["dataset_sha256"] != manifest["dataset_sha256"]["train_transaction"]):
++        raise ValueError("real validation provenance mismatch")
++    if (r.file_hash(r.__file__) != a["release_source_sha256"] or
++            record["source_sha256"] != a["release_source_sha256"] or
++            r.file_hash(__file__) != a["evaluator_sha256"] or
++            r.digest(cfg) != a["protocol_hash"] or record["config_hash"] != a["protocol_hash"] or
++            record["protocol"] != cfg):
++        raise ValueError("frozen code or protocol mismatch")
++    runs = record["runs"]
++    seeds = [run["seed"] for run in runs]
++    if len(seeds) < 3 or len(set(seeds)) != len(seeds):
++        raise ValueError("at least three unique frozen seeds required")
++    if set(a["model_metadata_sha256"]) != {str(seed) for seed in seeds}:
++        raise ValueError("approval must bind metadata for every frozen seed")
++    artifacts = []
++    for run in runs:
++        seed = run["seed"]
++        directory = Path(models_root) / str(seed)
++        meta_path = directory / "metadata.json"
++        model_path = directory / "model.txt"
++        meta = read(meta_path)
++        if (r.file_hash(meta_path) != a["model_metadata_sha256"][str(seed)] or
++                meta["scope"] != "real_validation" or meta["features"] != list(r.FEATURES) or
++                meta["seed"] != seed or meta["source_sha256"] != a["release_source_sha256"] or
++                meta["config_hash"] != a["protocol_hash"] or meta["manifest_hash"] != a["manifest_hash"] or
++                meta["threshold"] != run["threshold"] or meta["calibration_method"] != cfg["calibration"] or
++                r.file_hash(model_path) != meta["model_hash"]):
++            raise ValueError(f"frozen model provenance mismatch: seed {seed}")
++        artifacts.append((run, meta, model_path))
++    return a, manifest, record, cfg, artifacts
++
++
++def calibrate(p, meta):
++    method = meta["calibration_method"]
++    cal = meta["calibration"]
++    if method == "platt":
++        z = np.clip(r.logit(p).ravel()*cal["coef"]+cal["intercept"], -700, 700)
++        return 1/(1+np.exp(-z))
++    if method == "isotonic":
++        return np.interp(p, cal["x"], cal["y"])
++    if method == "uncalibrated":
++        return p
++    raise ValueError("unsupported calibration")
++
++
++def load_after_receipt(csv_path, manifest):
++    # Membership and whole-file identity are checked before parsing features or labels.
++    expected = manifest["dataset_sha256"]["train_transaction"]
++    if r.file_hash(csv_path) != expected:
++        raise ValueError("dataset SHA256 mismatch")
++    meta = pd.read_csv(csv_path, usecols=list(r.META), dtype=dict.fromkeys(r.META, "int64"))
++    part = r.metadata_split(meta, manifest)
++    # Only frozen training-reference and test rows are parsed; no new model fitting.
++    keep = np.isin(part, ["train", "test"])
++    skip = set((np.flatnonzero(~keep)+1).tolist())
++    dtype = {**dict.fromkeys(r.META, "int64"), **dict.fromkeys(r.FEATURES, "float32"), r.TARGET: "int8"}
++    rows = pd.read_csv(csv_path, usecols=[*r.META, *r.FEATURES, r.TARGET],
++                       skiprows=lambda i: i in skip, dtype=dtype)
++    if (not np.array_equal(rows[list(r.META)].to_numpy(), meta.loc[keep, list(r.META)].to_numpy()) or
++            not rows[r.TARGET].isin([0, 1]).all() or r.file_hash(csv_path) != expected):
++        raise ValueError("data alignment, labels or identity failed")
++    return rows.loc[part[keep] == "train"].copy(), rows.loc[part[keep] == "test"].copy()
++
++
++def evaluate(train, test, cfg, artifacts):
++    from lightgbm import Booster
++
++    results = []
++    for run, meta, model_path in artifacts:
++        seed = run["seed"]
++        model = Booster(model_file=str(model_path))
++        p = calibrate(model.predict(test[list(r.FEATURES)]), meta)
++        cutoff, floor = meta["threshold"], run["degradation_floor"]
++        prior = float(train[r.TARGET].mean())
++        result = {"seed": seed, "prediction": r.metric(test[r.TARGET].to_numpy(), p, cutoff),
++                  "train_prior_baseline": r.metric(test[r.TARGET].to_numpy(), np.full(len(test), prior), cutoff),
++                  "scenarios": {}}
++        score_ref = float(calibrate(model.predict(train[list(r.FEATURES)]), meta).mean())
++        for scenario in SCENARIOS:
++            reference = r.Reference(train[list(r.FEATURES)].to_numpy(), seed, cfg["reference_sample_n"])
++            rows = []
++            for w, original in r.window_frames(test):
++                g = r.intervention(original, scenario, seed+w)
++                prob = calibrate(model.predict(g[list(r.FEATURES)]), meta)
++                stat, mmd = reference.compare(g[list(r.FEATURES)].to_numpy())
++                statistical = any((s["ks"] or 0)>cfg["ks"] or (s["psi"] or 0)>cfg["psi"] or
++                                  s["missing_change"]>cfg["missing"] for s in stat) or mmd>cfg["mmd"]
++                estimate = r.cbpe(prob, cutoff)
++                actual = r.metric(g[r.TARGET].to_numpy(), prob, cutoff)
++                performance = estimate["estimated_accuracy"] < floor
++                rows.append({"window": w, "start_rel_s": int(g.TransactionDT.min()),
++                             "end_rel_s": int(g.TransactionDT.max())+1, "eligible": len(g)>=cfg["min_n"],
++                             "actual_metric": actual[cfg["metric_name"]], "metrics": actual,
++                             "estimated_metric": estimate["estimated_accuracy"],
++                             "fired": {"threshold": abs(float(prob.mean())-score_ref)>cfg["mean_score_delta"],
++                                       "statistical": statistical, "performance": performance,
++                                       "combined": statistical and performance}})
++            events = r.events_from_windows(rows, floor, cfg)
++            result["scenarios"][scenario] = {
++                "scope": "natural_final_test" if scenario == "natural" else "controlled_simulation",
++                "windows": rows, "events": events,
++                "policies": {policy: r.score_policy(rows, events, policy, cfg) for policy in r.POLICIES}}
++        results.append(result)
++    return results
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--approval", required=True)
++    parser.add_argument("--manifest", default="data/split_manifest.json")
++    parser.add_argument("--aggregate", required=True)
++    parser.add_argument("--config", default="configs/release.yaml")
++    parser.add_argument("--models-root", required=True)
++    parser.add_argument("--csv", default="data/raw/train_transaction.csv")
++    parser.add_argument("--execute", action="store_true", help="one-shot execution, only inside approved Week 11")
++    args = parser.parse_args(argv)
++    a, manifest, record, cfg, artifacts = preflight(args.approval, args.manifest, args.aggregate,
++                                                    args.config, args.models_root)
++    if not args.execute:
++        print("Week 11 preflight passed; no dataset read and no test executed.")
++        return
++    output = Path("experiments/generated/week11")
++    output.mkdir(parents=True, exist_ok=True)
++    receipt = output / "execution-receipt.json"
++    result_path = output / "final-result.json"
++    if result_path.exists():
++        raise FileExistsError("final result already exists; no rerun permitted")
++    # Exclusive receipt BEFORE reading any CSV, deliberately retained on all failures.
++    with receipt.open("x") as f:
++        json.dump({"status": "started_no_automatic_retry", "started_at_utc": datetime.now(UTC).isoformat(),
++                   "approval_sha256": r.file_hash(args.approval), "validation_sha256": a["validation_sha256"],
++                   "manifest_hash": a["manifest_hash"]}, f, indent=2)
++    train, test = load_after_receipt(args.csv, manifest)
++    results = evaluate(train, test, cfg, artifacts)
++    summary = {}
++    for metric in ("auprc", "auroc", "brier", "ece", "f1", "precision", "recall"):
++        values = [run["prediction"][metric] for run in results if run["prediction"][metric] is not None]
++        summary[metric] = {"mean": float(np.mean(values)), "std_sample": float(np.std(values, ddof=1)) if len(values)>1 else None,
++                           "n": len(values)} if values else None
++    with result_path.open("x") as f:
++        json.dump({"scope": "real_final_test", "completed_at_utc": datetime.now(UTC).isoformat(),
++                   "approval_sha256": r.file_hash(args.approval), "validation_sha256": a["validation_sha256"],
++                   "manifest_hash": a["manifest_hash"], "protocol_hash": a["protocol_hash"],
++                   "n": len(test), "runs": results, "summary": summary}, f, indent=2, allow_nan=False)
++    print("Final evaluation written privately; no retuning permitted.")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_week11_gate.py b/tests/test_week11_gate.py
+new file mode 100644
+index 0000000..6e01e70
+--- /dev/null
++++ b/tests/test_week11_gate.py
+@@ -0,0 +1,74 @@
++"""Synthetic approval fixtures test gate behavior only, not final test evaluation."""
++import json
++import tempfile
++import unittest
++from datetime import UTC, datetime
++from pathlib import Path
++
++from driftguard.pipeline import release, week11
++
++
++class Week11GateTest(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.tmp.cleanup)
++        root = Path(self.tmp.name)
++        self.manifest, self.aggregate, self.config, self.approval = (
++            root / name for name in ("manifest.json", "validation.json", "config.json", "approval.json"))
++        self.models = root / "models"
++        self.now = datetime(2030, 1, 3, tzinfo=UTC)
++        cfg = release.protocol()
++        self.config.write_text(json.dumps(cfg))
++        manifest = {"test_sealed_until": "Week 11", "dataset_sha256": {"train_transaction": "fixture"}}
++        manifest["config_hash_v2"] = manifest["config_hash"] = release.digest(manifest)
++        self.manifest.write_text(json.dumps(manifest))
++        record = {"scope": "real_validation", "final_test_sealed": True, "schema_version": "rc-1",
++                  "manifest_hash": manifest["config_hash"], "dataset_sha256": "fixture",
++                  "source_sha256": release.file_hash(release.__file__), "config_hash": release.digest(cfg),
++                  "protocol": cfg, "runs": [{"seed": seed, "threshold": 0.3} for seed in (42, 43, 44)]}
++        self.aggregate.write_text(json.dumps(record))
++        approval = {"academic_week": 11, "approved_by": "TEST FIXTURE ONLY", "approval_reference": "TEST",
++                    "week11_start": "2030-01-01T00:00:00+00:00", "week11_end": "2030-01-08T00:00:00+00:00",
++                    "approved_at": "2030-01-01T00:00:00+00:00", "manifest_hash": manifest["config_hash"],
++                    "validation_sha256": release.file_hash(self.aggregate), "release_source_sha256": record["source_sha256"],
++                    "evaluator_sha256": release.file_hash(week11.__file__), "protocol_hash": record["config_hash"],
++                    "model_metadata_sha256": {}}
++        for seed in (42, 43, 44):
++            d = self.models / str(seed)
++            d.mkdir(parents=True)
++            (d / "model.txt").write_text("fixture, not executable")
++            meta = {"scope": "real_validation", "features": list(release.FEATURES), "seed": seed,
++                    "source_sha256": record["source_sha256"], "config_hash": record["config_hash"],
++                    "manifest_hash": record["manifest_hash"], "threshold": 0.3, "calibration_method": "platt",
++                    "model_hash": release.file_hash(d / "model.txt")}
++            (d / "metadata.json").write_text(json.dumps(meta))
++            approval["model_metadata_sha256"][str(seed)] = release.file_hash(d / "metadata.json")
++        self.approval.write_text(json.dumps(approval))
++
++    def preflight(self, now=None):
++        return week11.preflight(self.approval, self.manifest, self.aggregate, self.config, self.models, now or self.now)
++
++    def test_fixture_preflight_no_csv(self):
++        self.assertEqual(len(self.preflight()[-1]), 3)
++
++    def test_early_and_late_gate(self):
++        for time in (datetime(2029, 12, 31, tzinfo=UTC), datetime(2030, 1, 8, tzinfo=UTC)):
++            with self.assertRaisesRegex(ValueError, "outside"):
++                self.preflight(time)
++
++    def test_tampered_artifact(self):
++        (self.models / "42" / "model.txt").write_text("tampered")
++        with self.assertRaisesRegex(ValueError, "provenance"):
++            self.preflight()
++
++    def test_synthetic_aggregate_rejected(self):
++        record = json.loads(self.aggregate.read_text())
++        record["scope"] = "synthetic_smoke"
++        self.aggregate.write_text(json.dumps(record))
++        with self.assertRaisesRegex(ValueError, "validation provenance"):
++            self.preflight()
++
++    def test_approval_incomplete(self):
++        self.approval.write_text('{"academic_week":11}')
++        with self.assertRaisesRegex(ValueError, "approval record"):
++            self.preflight()
+diff --git a/docs/WEEK11_FINAL_GATE.md b/docs/WEEK11_FINAL_GATE.md
+new file mode 100644
+index 0000000..ffd016f
+--- /dev/null
++++ b/docs/WEEK11_FINAL_GATE.md
+@@ -0,0 +1,58 @@
++# Week 11 final evaluation — prepared, NOT executed
++
++Handbook §2.4: the held-out split is touched once, in Week 11. Do not
++interpret a development sprint number as the academic calendar. The current
++training CSV remains private; the last 88,581 rows are still sealed.
++
++Before official Week 11:
++- Review the exact validation aggregate, same-source three seeds, protocol,
++  metric/cost suitability, model comparison, alert matching and report.
++- Obtain the guide's actual approval, decide the actual Week 11 start/end
++  with a timezone, and preserve the approval reference. The script cannot
++  authenticate a human signature. No placeholders are approvals.
++- Freeze the approved protocol and validation-only selection. Ensure the
++  private frozen model directories `models/local/week11/42`, `43`, `44`
++  have native LightGBM model.txt and metadata.json from matching source,
++  manifest, config and seed. The existing release CLI saves the first
++  seed only; generate all three during authorized validation, not on test.
++- Freeze the exact evaluator and artifact SHA256 values. No early EDA,
++  threshold adjustment, model fitting, or calibration on final partition.
++
++Private, genuine approval JSON keys (do not commit):
++`academic_week=11`, `approved_by`, `approval_reference`, `approved_at`,
++`week11_start`, `week11_end` (all ISO-8601 with timezone), `manifest_hash`,
++`validation_sha256`, `release_source_sha256`, `evaluator_sha256`,
++`protocol_hash`, `model_metadata_sha256` (map seed strings to hashes).
++This binds the approved protocol separately from its historical proposed status.
++
++In the actual academic Week 11, from repository root:
++
++```sh
++PYTHONPATH=src python -m driftguard.pipeline.week11 \
++  --approval reports/private/week11-approval.json \
++  --aggregate experiments/generated/release.json \
++  --models-root models/local/week11
++```
++
++The default operation checks artifacts only; it never opens the CSV. If all
++checks pass, the exact same command with `--execute` runs the one-shot evaluation
++against the frozen split, with frozen models/calibration/thresholds and policy
++protocol. It recreates the deterministic monitoring reference from train only.
++The output includes model metrics and a training-prior baseline, natural
++replay and clearly labelled controlled simulations, and policy outcomes per
++seed. There is no test-time fitting or threshold selection. The final report
++must keep prediction, estimation and policy metrics distinct.
++
++A private exclusive execution receipt is created before the first CSV read.
++An interrupted run deliberately retains the receipt — do not delete it or
++automatically retry. A human guide must determine the proper academic handling
++of a failed run; single-machine filesystem safeguards do not enforce custody
++across arbitrary copies. The current implementation is tested with fixtures
++only, not a real sealed dataset. The academic final evaluation is pending.
++
++Scientific acceptance gate: the current release protocol uses accuracy for
++CBPE and degradation events, a weak proxy for imbalanced fraud. Report exact
++validation recall/AUPRC/calibration, investigate a cost-aware criterion and
++obtain explicit approval before freezing. Do not claim that accuracy-based
++CBPE detects AUPRC degradation. Existing controlled simulations and natural
++replay must be separately labelled. 
+diff --git a/docs/FINAL_RELEASE_VERIFICATION.md b/docs/FINAL_RELEASE_VERIFICATION.md
+new file mode 100644
+index 0000000..0ff3465
+--- /dev/null
++++ b/docs/FINAL_RELEASE_VERIFICATION.md
+@@ -0,0 +1,49 @@
++# Final release verification — pre-final, 27 December 2026 IST
++
++## Verified local loopback HTTP result
++
++A real Uvicorn process on Linux was exercised with synthetic fixtures only.
++Bearer auth, security headers, 64 KiB limit, malformed JSON and wrong schema
++rejection, idempotency and exact persistence all passed. This is not a
++production-scale benchmark. The local environment differs from the locked CI
++dependencies. Docker and dependency scanning must be verified at the exact
++latest commit.
++
++| Concurrent clients | Requests | Errors | Requests/s | p50 ms | p95 ms |
++|---:|---:|---:|---:|---:|---:|
++| 1 | 250 | 0 | 220.49 | 3.48 | 9.2 |
++| 4 | 250 | 0 | 239.11 | 13.63 | 36.44 |
++| 8 | 250 | 0 | 366.65 | 14.43 | 47.95 |
++| 16 | 250 | 0 | 235.24 | 56.9 | 134.21 |
++
++
++1001 unique synthetic predictions persisted (1000 load requests plus the
++idempotency probe). No real customer transactions or official test data used.
++
++## Cross-review findings (not independent sign-off on author-owned code)
++
++- Release protocol is still proposed: accuracy-based CBPE is not an estimator
++  of AUPRC. On imbalanced fraud, validate cost-aware degradation and document
++  sensitivity; do not advertise a performance-policy winner from the
++  earlier illustrative policy fixture.
++- The current real training CLI saves only the first model seed. The final gate
++  requires exact frozen native models and calibration for all three seeds.
++- The real validation aggregate has not been available in this workspace.
++  Historical public summaries are not evidence that the current dashboard
++  rendered the private release artifact. Run the real verifier with the
++  private artifact, verify the aggregate/source/manifest hashes.
++- The public repo is provisional; confidential identifiers, raw data,
++  credentials and private models must not be published. Independent review
++  and academic guide acceptance remain separate from automated tests.
++- SQLite single worker, optional bearer, loopback-only deployment and
++  unauthenticated dashboard visits limit production use. Production
++  certification requires defined SLOs, topology, representative workload,
++  security assessment, recovery and privacy controls. No certification claimed.
++
++## Week 11 and academic pack
++
++The Week 11 gate has five passing fixture tests (approval incomplete, dates
++early/late, artifact tampering, synthetic validation aggregate rejected, valid
++fixture preflight without opening a CSV). Actual test remains untouched.
++See WEEK11_FINAL_GATE.md. The academic pack remains a pre-final version until
++real aggregate/dashboard verification, signed logs, and official final test.
+diff --git a/.github/workflows/release-evidence.yml b/.github/workflows/release-evidence.yml
+new file mode 100644
+index 0000000..85b9c24
+--- /dev/null
++++ b/.github/workflows/release-evidence.yml
+@@ -0,0 +1,44 @@
++name: release evidence
++on: [push, pull_request]
++permissions:
++  contents: read
++jobs:
++  network-security:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - name: Start authenticated local demo
++        run: |
++          mkdir -p experiments/generated models/local
++          KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
++          echo "::add-mask::$KEY"
++          echo "DRIFTGUARD_API_KEY=$KEY" >> "$GITHUB_ENV"
++          DRIFTGUARD_API_KEY="$KEY" docker compose up --build -d --wait --wait-timeout 120
++      - name: Verify runtime boundary and loopback network
++        run: |
++          set -euo pipefail
++          test "$(docker compose exec -T api id -u)" != 0
++          test "$(docker compose exec -T dashboard id -u)" != 0
++          curl --fail http://127.0.0.1:8501/_stcore/health
++          python scripts/network_release_probe.py --requests 250 | tee network-evidence.json
++      - uses: actions/upload-artifact@v4
++        with:
++          name: synthetic-network-evidence
++          path: network-evidence.json
++      - if: always()
++        run: docker compose down -v
++  dependency-audit:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: '3.12'
++      - run: python -m pip install pip-audit
++      - name: Audit pinned dependencies
++        run: pip-audit --strict --no-deps --disable-pip -r requirements.lock.txt --format json -o dependency-audit.json
++      - if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: dependency-audit-evidence
++          path: dependency-audit.json
