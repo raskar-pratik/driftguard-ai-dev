@@ -1,0 +1,29 @@
+{
+  "version": "rc-v1-proposed",
+  "metric_name": "accuracy",
+  "delta": 0.04,
+  "consecutive": 2,
+  "min_n": 100,
+  "horizon_s": 1209600,
+  "late_horizon_s": 604800,
+  "label_delay_s": 604800,
+  "equivalent_month_s": 2592000,
+  "ks": 0.2,
+  "psi": 0.25,
+  "mmd": 0.1,
+  "missing": 0.15,
+  "mean_score_delta": 0.08,
+  "min_event_recall": 0.5,
+  "max_false_alarms_month": 2.0,
+  "reference_sample_n": 256,
+  "calibration": "platt",
+  "threshold_grid": [
+    0.1,
+    0.2,
+    0.3,
+    0.4,
+    0.5
+  ],
+  "label_schedule_simulated": true,
+  "approved_by": null
+}

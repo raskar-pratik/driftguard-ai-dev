@@ -14,4 +14,4 @@ def run_synthetic_baseline(seed=42):
         out[name]={"auprc":auprc(y,p),"n_val":len(val),"synthetic":True,"seed":seed}
     return out
 def real_data_command():
-    return "python -m driftguard.pipeline.experiment --real-data  # DO NOT RUN until guide/allotment approval + Week 4 gate"
+    return "python -m driftguard.pipeline.release --mode real --output experiments/generated/release.json"
