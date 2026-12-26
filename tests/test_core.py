@@ -236,3 +236,9 @@ def test_manifest_v2_reproducible():
     from driftguard.data.split import manifest
     m=manifest(list(range(100)),list(range(100)))
     assert m["algorithm_version"]=="split-v2" and m["embargo_s"]==0 and len(m["config_hash_v2"])==64
+
+def test_manifest_regeneration_equality():
+    from driftguard.data.split import manifest
+    a=manifest(list(range(100)),list(range(100)),{"x":"abc"},"2026-12-26")
+    b=manifest(list(range(100)),list(range(100)),{"x":"abc"},"2026-12-26")
+    assert a==b and a["config_hash"]==a["config_hash_v2"]

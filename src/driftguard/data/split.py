@@ -21,12 +21,12 @@ def assign(t,b):
     if t<b["calibration"]: return "calibration"
     if t<b["validation"]: return "validation"
     return "test"
-def manifest(times,ids):
+def manifest(times,ids,dataset_sha256=None,frozen_date=None):
     b=boundaries(times); counts={p:0 for p in PARTITIONS}; hashes={p:hashlib.sha256() for p in PARTITIONS}
     for t,i in sorted(zip(times,ids)):
         p=assign(t,b); counts[p]+=1; hashes[p].update(str(i).encode()+b"\n")
-    cfg={"algorithm_version":"split-v2","embargo_s":0,"fractions":FRACTIONS,"boundaries_rel_s":b,"counts":counts,"id_hashes":{p:h.hexdigest() for p,h in hashes.items()},"test_sealed_until":"Week 11"}
-    cfg["config_hash_v2"]=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest(); cfg["config_hash"]=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()
+    cfg={"algorithm_version":"split-v2","embargo_s":0,"fractions":FRACTIONS,"boundaries_rel_s":b,"counts":counts,"id_hashes":{p:h.hexdigest() for p,h in hashes.items()},"test_sealed_until":"Week 11","dataset_sha256":dataset_sha256 or {},"frozen_date":frozen_date}
+    _h=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest(); cfg["config_hash_v2"]=_h; cfg["config_hash"]=_h
     return cfg
 def assert_not_test(partition,purpose="fit"):
     if partition=="test": raise ValueError(f"leakage: test partition used for {purpose} before Week 11")
