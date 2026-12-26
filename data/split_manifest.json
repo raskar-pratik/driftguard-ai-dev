@@ -23,5 +23,13 @@
   "test": "f90a09f4e0833cd1fe1dd4ff7711f528d4891b1d3311260fb56c05c298b5932b"
  },
  "test_sealed_until": "Week 11",
- "config_hash": "ee8f9d2a8eb2c293ce702ef67a2ff8f18ccecf8eaad865ce8ec27256f7df2150"
+ "config_hash": "ee8f9d2a8eb2c293ce702ef67a2ff8f18ccecf8eaad865ce8ec27256f7df2150",
+ "embargo_s": 0,
+ "algorithm_version": "split-v2",
+ "frozen_date": "2026-12-26",
+ "dataset_sha256": {
+  "train_transaction": "3a5c83ab6b3cc13dcabe5ffa9f522307fd5f7f7b6e6f6a60c32284ca6283d642",
+  "train_identity": "b63c725d8377be90a995268d97f347c17d456b95db45807adcf9f59cd603c37c"
+ },
+ "config_hash_v2": "c25d9ae143583126767d3ee9576bdd2d38fd54400c4193420bfd3c5d063d91b7"
 }

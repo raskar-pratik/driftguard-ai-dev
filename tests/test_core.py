@@ -227,3 +227,7 @@ def test_purpose_matrix_and_purge():
     for part,purp in [("test","fit"),("validation","fit"),("train","threshold"),("test","evaluate")]:
         with pytest.raises(ValueError): assert_allowed(part,purp)
     t,_i=purge([0,90,99,100,110],[0,1,2,3,4],100,embargo_s=10); assert t==[0,100,110]
+
+def test_synthetic_pipeline():
+    from driftguard.pipeline.experiment import run_synthetic_baseline
+    r=run_synthetic_baseline(1); assert r["logistic"]["synthetic"] and 0<=r["logistic"]["auprc"]<=1
