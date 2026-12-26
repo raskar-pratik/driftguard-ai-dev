@@ -1,0 +1,94 @@
+{
+ "scenarios": {
+  "stable": {
+   "ks": 0.02,
+   "psi": 0.01,
+   "cbpe_est": 0.9,
+   "actual": 0.9
+  },
+  "harmless_covariate": {
+   "ks": 0.35,
+   "psi": 0.4,
+   "cbpe_est": 0.9,
+   "actual": 0.9
+  },
+  "degrading": {
+   "ks": 0.3,
+   "psi": 0.35,
+   "cbpe_est": 0.75,
+   "actual": 0.74
+  },
+  "missingness": {
+   "ks": 0.25,
+   "psi": 0.28,
+   "cbpe_est": 0.85,
+   "actual": 0.84
+  },
+  "prevalence": {
+   "ks": 0.1,
+   "psi": 0.12,
+   "cbpe_est": 0.88,
+   "actual": 0.87
+  },
+  "concept_confident_wrong": {
+   "ks": 0.03,
+   "psi": 0.02,
+   "cbpe_est": 0.92,
+   "actual": 0.6
+  }
+ },
+ "policies": {
+  "threshold": {
+   "alerts": [
+    "degrading"
+   ],
+   "precision": 1.0,
+   "recall": 0.333,
+   "events": [
+    "degrading",
+    "missingness",
+    "concept_confident_wrong"
+   ]
+  },
+  "statistical": {
+   "alerts": [
+    "harmless_covariate",
+    "degrading",
+    "missingness"
+   ],
+   "precision": 0.667,
+   "recall": 0.667,
+   "events": [
+    "degrading",
+    "missingness",
+    "concept_confident_wrong"
+   ]
+  },
+  "cbpe": {
+   "alerts": [
+    "degrading"
+   ],
+   "precision": 1.0,
+   "recall": 0.333,
+   "events": [
+    "degrading",
+    "missingness",
+    "concept_confident_wrong"
+   ]
+  },
+  "combined": {
+   "alerts": [
+    "degrading",
+    "missingness"
+   ],
+   "precision": 1.0,
+   "recall": 0.667,
+   "events": [
+    "degrading",
+    "missingness",
+    "concept_confident_wrong"
+   ]
+  }
+ },
+ "note": "simulated, labelled"
+}
