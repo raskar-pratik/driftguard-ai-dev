@@ -27,6 +27,11 @@ jobs:
           git switch -c final-verified origin/release/verified-integration
           git apply --check --exclude=.github/workflows/release-evidence.yml /tmp/final-verification.patch
           git apply --index --exclude=.github/workflows/release-evidence.yml /tmp/final-verification.patch
+      - name: Apply two lint-only corrections from first hosted run
+        run: |
+          sed -i 's/def one(i):/def one(i, tier=tier):/' scripts/network_release_probe.py
+          sed -i 's/a, manifest, record, cfg, artifacts = preflight/a, manifest, _record, cfg, artifacts = preflight/' src/driftguard/pipeline/week11.py
+          git add scripts/network_release_probe.py src/driftguard/pipeline/week11.py
       - run: pip install -r requirements.lock.txt
       - run: ruff check src tests dashboard scripts
       - run: python -m pytest -q
