@@ -40,9 +40,10 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose config --quiet
       - name: Build and start services
-        run: docker compose up --build -d
+        run: docker compose up --build --wait --wait-timeout 120
       - name: Verify API and dashboard readiness
         run: |
+          docker compose ps
           curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 2 --max-time 10 http://127.0.0.1:8000/health
           curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 2 --max-time 10 http://127.0.0.1:8000/ready
           curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 2 --max-time 10 http://127.0.0.1:8000/v1/monitoring/summary
