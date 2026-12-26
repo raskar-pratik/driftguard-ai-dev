@@ -1,0 +1,57 @@
+name: Integrate tested API hardening (one-time)
+on:
+  push:
+    branches: ['release/guarded-integration']
+    paths: ['.github/workflows/integrate-hardening.yml']
+permissions:
+  contents: read
+jobs:
+  harden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify reviewed patch and exact PR base
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "af8aff9236a272d8517a1e7750224ae440d42414adf52adf0b3ea9804a096363  DriftGuard_hardening.patch" | sha256sum -c -
+          cp DriftGuard_hardening.patch "$RUNNER_TEMP/"
+          git fetch origin release/verified-integration
+          test "$(git rev-parse origin/release/verified-integration)" = ac327154e0f89695c9ad6111c367b9f4bf0a6c90
+          git switch -c release/verified-integration origin/release/verified-integration
+          git apply --check "$RUNNER_TEMP/DriftGuard_hardening.patch"
+          git apply --index "$RUNNER_TEMP/DriftGuard_hardening.patch"
+          git diff --cached --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Harden API boundaries, evidence scope and local SQLite load behavior'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.lock.txt
+      - run: pip check
+      - run: ruff check src tests dashboard scripts
+      - run: python -m pytest -q
+      - run: PYTHONPATH=src python scripts/local_load_probe.py --requests 200
+      - run: PYTHONPATH=src python -m driftguard.pipeline.release --mode synthetic --output /tmp/release-smoke.json
+      - name: Update review branch without force
+        run: git push origin HEAD:refs/heads/release/verified-integration
+      - run: mkdir -p experiments/generated models/local && docker compose config --quiet
+      - run: docker compose up --build -d --wait --wait-timeout 120
+      - run: |
+          curl --fail --retry 5 --retry-delay 1 http://localhost:8000/health
+          curl --fail http://localhost:8000/ready
+          curl --fail http://localhost:8000/v1/experiments/summary
+          curl --fail http://localhost:8501/_stcore/health
+          test "$(docker compose exec -T api id -u)" != 0
+          test "$(docker compose exec -T dashboard id -u)" != 0
+      - if: always()
+        run: docker compose down -v
