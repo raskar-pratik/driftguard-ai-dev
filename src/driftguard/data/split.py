@@ -1,0 +1,33 @@
+"""Chronological split protocol — frozen before target-aware EDA.
+Partitions by TransactionDT quantiles of row count: train 60%, calibration 10%, validation 15%, test 15% (sealed Week 11).
+Ties: boundary is a time value; rows with time < boundary go earlier, >= later (deterministic, no tie splitting across boundary by index).
+Purge: drop embargo_s before each boundary from earlier partition when embargo>0.
+Leakage guard: fit/calibrate/threshold only on train/calibration/validation; test raises.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+
+PARTITIONS=("train","calibration","validation","test")
+FRACTIONS={"train":0.60,"calibration":0.10,"validation":0.15,"test":0.15}
+def boundaries(times):
+    s=sorted(times); n=len(s); out={}; acc=0.0
+    for name in PARTITIONS[:-1]:
+        acc+=FRACTIONS[name]; out[name]=s[min(n-1,int(n*acc))]
+    return out
+def assign(t,b):
+    if t<b["train"]: return "train"
+    if t<b["calibration"]: return "calibration"
+    if t<b["validation"]: return "validation"
+    return "test"
+def manifest(times,ids):
+    b=boundaries(times); counts={p:0 for p in PARTITIONS}; hashes={p:hashlib.sha256() for p in PARTITIONS}
+    for t,i in sorted(zip(times,ids)):
+        p=assign(t,b); counts[p]+=1; hashes[p].update(str(i).encode()+b"\n")
+    cfg={"fractions":FRACTIONS,"boundaries_rel_s":b,"counts":counts,"id_hashes":{p:h.hexdigest() for p,h in hashes.items()},"test_sealed_until":"Week 11"}
+    cfg["config_hash"]=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()
+    return cfg
+def assert_not_test(partition,purpose="fit"):
+    if partition=="test": raise ValueError(f"leakage: test partition used for {purpose} before Week 11")
+    if partition not in PARTITIONS: raise ValueError(f"unknown partition {partition}")

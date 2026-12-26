@@ -1,0 +1,27 @@
+{
+ "fractions": {
+  "train": 0.6,
+  "calibration": 0.1,
+  "validation": 0.15,
+  "test": 0.15
+ },
+ "boundaries_rel_s": {
+  "train": 8745798,
+  "calibration": 10438003,
+  "validation": 13151880
+ },
+ "counts": {
+  "train": 354324,
+  "calibration": 59054,
+  "validation": 88581,
+  "test": 88581
+ },
+ "id_hashes": {
+  "train": "016f53682f2ba9d4d8614efc44276b93587920252723a9088f536d64247c862c",
+  "calibration": "559fff4890dde3d1ddad8a3625044e0e874d43ea2ec7eb50026dd004aa287bc2",
+  "validation": "8b54a7c2797833716ff097ecce50ae7ea5ca7a536ed60bbf43ddac73658aec58",
+  "test": "f90a09f4e0833cd1fe1dd4ff7711f528d4891b1d3311260fb56c05c298b5932b"
+ },
+ "test_sealed_until": "Week 11",
+ "config_hash": "ee8f9d2a8eb2c293ce702ef67a2ff8f18ccecf8eaad865ce8ec27256f7df2150"
+}

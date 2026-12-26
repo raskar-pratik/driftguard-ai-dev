@@ -207,3 +207,14 @@ def test_409_changed_payload_and_503_close(tmp_path):
     with TestClient(create_app(str(tmp_path/"u.db")),raise_server_exceptions=False) as c2:
         assert c2.get("/ready").status_code==200
     assert c2.get("/ready").status_code==503
+
+def test_split_protocol_and_leakage_guard():
+    from driftguard.data.split import assert_not_test, assign, boundaries, manifest
+    times=list(range(1000)); ids=list(range(1000))
+    m=manifest(times,ids)
+    assert sum(m["counts"].values())==1000 and m["counts"]["test"]>0 and len(m["config_hash"])==64
+    assert manifest(times,ids)["config_hash"]==m["config_hash"]  # deterministic
+    b=boundaries(times); assert assign(0,b)=="train" and assign(999,b)=="test"
+    import pytest
+    with pytest.raises(ValueError): assert_not_test("test","threshold selection")
+    assert_not_test("validation","threshold selection")
