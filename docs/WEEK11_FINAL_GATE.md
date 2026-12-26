@@ -14,9 +14,21 @@ Before official Week 11:
   private frozen model directories `models/local/week11/42`, `43`, `44`
   have native LightGBM model.txt and metadata.json from matching source,
   manifest, config and seed. The existing release CLI saves the first
-  seed only; generate all three during authorized validation, not on test.
+  seed only. Reproduce every recorded seed privately (no test features or
+  labels) with the helper below. It requires exact recorded dependency
+  versions, refuses output outside Git-ignored models/local, and verifies
+  all scientific outputs against the prior validation record (excluding
+  runtime measurements only). Do not treat a partial directory as frozen;
+  only use a complete freeze receipt. The receipt does not confer approval.
 - Freeze the exact evaluator and artifact SHA256 values. No early EDA,
   threshold adjustment, model fitting, or calibration on final partition.
+
+Pre-final preparation, with the authorized private validation aggregate:
+
+```sh
+PYTHONPATH=src python scripts/freeze_week11_models.py \
+  --aggregate experiments/generated/release.json
+```
 
 Private, genuine approval JSON keys (do not commit):
 `academic_week=11`, `approved_by`, `approval_reference`, `approved_at`,
