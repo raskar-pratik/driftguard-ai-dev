@@ -31,3 +31,5 @@ Order: 1 true mature, 2 pending plausible-true, 3 pending plausible-late, 4 late
 1 per-event maturity (global now) expiry Sprint3; 2 window UUID/status Sprint2; 3 split duplicates Sprint2; 4 API auth/payload-hash Sprint2; 5 lockfile Sprint2; 6 CI owner Pratik, Workflows permission; 7 E2E state-dependence, app-factory Sprint2; 8 monitoring summary non-scoring synthetic only.
 
 Sprint2 re-waivers owner ML_LEAD expiry Sprint3 rationale foundation-only: window UUID, split duplicates, auth/payload-hash, lockfile, duration, manifest, envelope, metrics, feature-schema, fixture, detector guards, CBPE CI, policy hysteresis.
+
+Update 2026-12-25: per-item waiver rationale now in docs/WAIVERS.md. Resolved: payload-hash idempotency (409 on changed payload, legacy DB migration), E2E global-app migration (isolated create_app DBs), SQLite lifespan close, error envelope on prediction/ready/summary. Auth remains waived (local synthetic only).
