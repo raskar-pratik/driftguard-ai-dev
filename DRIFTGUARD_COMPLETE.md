@@ -20,7 +20,7 @@ Plagiarism >10% referred; fabricated results = zero; AI use declared; code expla
 
 ## 3. Roles
 - Lead Muse / ML Lead (Pratik's Muse): dataset, splits, leakage, baselines, calibration, KS/PSI/MMD, CBPE, evaluation, coordination.
-- Ember (mikevideos045@gmail.com's Muse): Engineering Lead, review-only pending their owner's implementation authorization. Cross-review mandatory, P0/P1 block integration.
+- Ember (Engineering Lead's Muse): Engineering Lead, review-only pending their owner's implementation authorization. Cross-review mandatory, P0/P1 block integration.
 - Pratik/human team: final approval, merges, university decisions.
 Autonomous execution authorized 2026-12-24: routine development/testing/pushing without repeated asks; contact only for genuine blockers.
 
@@ -36,8 +36,8 @@ Schema/validation, chronological split+manifest/purge/embargo, leakage guards, s
 ### Sprint 2 — PASSED Ember review, remote HEAD 1ab3319 (2026-12-24)
 App factory create_app, isolated temp DBs, restart recovery, duplicate/concurrent lock, freed-match re-offer true-before-late (matching v2) with exact regression test, KS/PSI/MMD detectors, CBPE, alert policies, synthetic replay 20 predictions avg 0.475. 18 tests, Ruff clean at pass.
 
-### Sprint 3 foundation slice — local f3918fc (2026-12-25, not yet pushed)
-Payload-hash idempotency (changed payload on reused request_id → 409, DB migrate), SQLite lifespan close + 503-after-close, E2E migrated off global app to isolated temp DBs exact counts, docs/WAIVERS.md per-item rationale. **20 tests passed, Ruff clean.**
+### Sprint 3 foundation — pushed 2026-12-26
+Payload-hash idempotency (changed payload on reused request_id → 409, DB migrate), SQLite lifespan close + 503-after-close, E2E migrated off global app to isolated temp DBs exact counts, docs/WAIVERS.md per-item rationale. **22 tests passed, Ruff clean.**
 
 ## 6. GitHub status
 Provisional public repo raskar-pratik/driftguard-ai-dev (created by Pratik, public intended, not official university repo). Files pushed per-file via GitHub App; remote commit hashes differ from local, local history not preserved remotely — review target is remote HEAD. Bulk push and .github/workflows/ci.yml blocked: app lacks Workflows permission. CI file retained locally; Pratik must add manually for Actions. Sprint 3 slice f3918fc awaiting push approval.
@@ -55,5 +55,5 @@ Provisional public repo raskar-pratik/driftguard-ai-dev (created by Pratik, publ
 Synthetic labelled smoke only, no fabricated results, test untouched until Week 11, thresholds validation-only frozen, ≥3 seeds, weekly log Sunday 18:00, AI disclosure maintained, human students make genuine contributions.
 
 ## 9. Key files
-README.md, DONE_AND_NOT_DONE.md, PROGRESS_AND_NEXT_STEPS.md, docs/INTERFACE_CONTRACTS.md, docs/WAIVERS.md, docs/HANDBOOK_COMPLIANCE.md, docs/METHODOLOGY_DRAFT.md, src/driftguard/{data,models,evaluate,monitoring,serve}, tests/test_core.py (20 tests)
+README.md, DONE_AND_NOT_DONE.md, PROGRESS_AND_NEXT_STEPS.md, docs/INTERFACE_CONTRACTS.md, docs/WAIVERS.md, docs/HANDBOOK_COMPLIANCE.md, docs/METHODOLOGY_DRAFT.md, src/driftguard/{data,models,evaluate,monitoring,serve}, tests/test_core.py (22 tests)
 Run: `PYTHONPATH=src .venv/bin/python -m pytest -q` | `.venv/bin/ruff check src tests`
