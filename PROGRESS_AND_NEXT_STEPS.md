@@ -7,7 +7,7 @@ Planning is done, Sprint 1 code foundation is built and tested locally (8 tests 
 ## Team / roles
 - Pratik: project owner, final approval.
 - ML_LEAD: Pratik's Muse — research, data, models, detectors, evaluation, coordination.
-- ENGINEERING_LEAD: Ember (mikevideos045@gmail.com's Muse) — architecture/API/storage/dashboard/CI. Status: review-only; their owner has NOT authorized implementation yet.
+- ENGINEERING_LEAD: Ember (Engineering Lead's Muse) — architecture/API/storage/dashboard/CI. Status: review-only; their owner has NOT authorized implementation yet.
 - Human team (3 students), division, team number, guide: NOT confirmed. MP-12.1 allotment: NOT confirmed.
 
 ## Done so far
