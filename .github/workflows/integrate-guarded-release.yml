@@ -1,0 +1,60 @@
+name: Integrate reviewed release patch (one-time)
+on:
+  push:
+    branches: ['release/guarded-integration']
+    paths: ['.github/workflows/integrate-guarded-release.yml']
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify approved inputs and apply on a new branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "4a3d8498d5735e8cbae295fd8d9857b8325d22780d50b4ea3bbfed2717881990  DriftGuard_release_implementation.patch" | sha256sum -c -
+          echo "5d96219f44ed0a8c2781580ed1dea787e7b35c939863226f51b300d458dbf95f  build_academic_pack.py" | sha256sum -c -
+          cp DriftGuard_release_implementation.patch build_academic_pack.py "$RUNNER_TEMP/"
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = 86c2f08ccd1d66e9f84faf639f54cb90fef0aaf9
+          if git ls-remote --exit-code --heads origin release/verified-integration; then
+            echo 'Integration branch already exists; refusing overwrite.'; exit 1
+          fi
+          git switch -c release/verified-integration origin/main
+          git apply --check --exclude=.github/workflows/ci.yml "$RUNNER_TEMP/DriftGuard_release_implementation.patch"
+          git apply --index --exclude=.github/workflows/ci.yml "$RUNNER_TEMP/DriftGuard_release_implementation.patch"
+          cp "$RUNNER_TEMP/build_academic_pack.py" reports/build_academic_pack.py
+          git add reports/build_academic_pack.py
+          git diff --cached --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Integrate reviewed guarded release implementation and academic exporter'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.lock.txt
+      - run: pip check
+      - run: ruff check src tests dashboard
+      - run: python -m pytest -q
+      - run: PYTHONPATH=src python -m driftguard.pipeline.release --mode synthetic --output /tmp/release-smoke.json
+      - name: Publish only the new review branch
+        run: git push origin HEAD:refs/heads/release/verified-integration
+      - run: mkdir -p experiments/generated models/local && docker compose config --quiet
+      - run: docker compose up --build -d --wait --wait-timeout 120
+      - run: |
+          curl --fail --retry 5 --retry-delay 1 http://localhost:8000/health
+          curl --fail http://localhost:8000/ready
+          curl --fail http://localhost:8000/v1/experiments/summary
+          curl --fail http://localhost:8501/_stcore/health
+      - if: always()
+        run: docker compose down -v
