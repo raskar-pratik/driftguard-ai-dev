@@ -1,0 +1,47 @@
+[
+ {
+  "window": 17,
+  "n": 17747,
+  "prev": 0.0345,
+  "auprc": 0.596,
+  "ks_amt": 0.0362,
+  "psi_amt": 0.0135,
+  "mean_prob": 0.2151
+ },
+ {
+  "window": 18,
+  "n": 19622,
+  "prev": 0.0353,
+  "auprc": 0.4855,
+  "ks_amt": 0.023,
+  "psi_amt": 0.0132,
+  "mean_prob": 0.2214
+ },
+ {
+  "window": 19,
+  "n": 18630,
+  "prev": 0.0346,
+  "auprc": 0.4478,
+  "ks_amt": 0.0286,
+  "psi_amt": 0.0127,
+  "mean_prob": 0.2143
+ },
+ {
+  "window": 20,
+  "n": 18460,
+  "prev": 0.0359,
+  "auprc": 0.4033,
+  "ks_amt": 0.013,
+  "psi_amt": 0.01,
+  "mean_prob": 0.2161
+ },
+ {
+  "window": 21,
+  "n": 14122,
+  "prev": 0.0304,
+  "auprc": 0.3832,
+  "ks_amt": 0.024,
+  "psi_amt": 0.0133,
+  "mean_prob": 0.2241
+ }
+]
