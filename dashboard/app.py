@@ -14,7 +14,10 @@ st.caption("MP-12.1 · Pre-Week-11 validation · final test sealed")
 
 def fetch(path):
     try:
-        with urllib.request.urlopen(API+path, timeout=5) as r:
+        key = os.environ.get("DRIFTGUARD_API_KEY")
+        request = urllib.request.Request(API+path, headers={"Authorization": "Bearer "+key} if key else {})
+        # The existing tests and local no-auth mode use the simple URL interface.
+        with urllib.request.urlopen(request if key else API+path, timeout=5) as r:
             return json.loads(r.read())
     except (OSError, ValueError):
         return {"error": "API unavailable"}
@@ -49,7 +52,7 @@ with tabs[0]:
         st.caption("Relative-week retrospective AUPRC, not a claim that a label-free estimator detected the decline.")
     else:
         cols[2].metric("Historical AUPRC change", "—")
-    st.subheader("Synthetic prediction service")
+    st.subheader("Live prediction service · scope shown below")
     st.json(summary)
 
 with tabs[1]:
