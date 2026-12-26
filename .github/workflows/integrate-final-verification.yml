@@ -26,6 +26,10 @@ jobs:
           git apply --check /tmp/evidence-gates.patch
           git apply --index /tmp/evidence-gates.patch
       - run: pip install -r requirements.lock.txt
+      - name: Apply import-order-only lint correction
+        run: |
+          ruff check --select I --fix scripts/freeze_week11_models.py
+          git add scripts/freeze_week11_models.py
       - run: ruff check src tests dashboard scripts
       - run: python -m pytest -q
       - name: Verify all seed and scenario policy cells (synthetic only)
