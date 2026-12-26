@@ -25,8 +25,8 @@ def manifest(times,ids):
     b=boundaries(times); counts={p:0 for p in PARTITIONS}; hashes={p:hashlib.sha256() for p in PARTITIONS}
     for t,i in sorted(zip(times,ids)):
         p=assign(t,b); counts[p]+=1; hashes[p].update(str(i).encode()+b"\n")
-    cfg={"fractions":FRACTIONS,"boundaries_rel_s":b,"counts":counts,"id_hashes":{p:h.hexdigest() for p,h in hashes.items()},"test_sealed_until":"Week 11"}
-    cfg["config_hash"]=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()
+    cfg={"algorithm_version":"split-v2","embargo_s":0,"fractions":FRACTIONS,"boundaries_rel_s":b,"counts":counts,"id_hashes":{p:h.hexdigest() for p,h in hashes.items()},"test_sealed_until":"Week 11"}
+    cfg["config_hash_v2"]=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest(); cfg["config_hash"]=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()
     return cfg
 def assert_not_test(partition,purpose="fit"):
     if partition=="test": raise ValueError(f"leakage: test partition used for {purpose} before Week 11")

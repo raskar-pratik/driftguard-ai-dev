@@ -231,3 +231,8 @@ def test_purpose_matrix_and_purge():
 def test_synthetic_pipeline():
     from driftguard.pipeline.experiment import run_synthetic_baseline
     r=run_synthetic_baseline(1); assert r["logistic"]["synthetic"] and 0<=r["logistic"]["auprc"]<=1
+
+def test_manifest_v2_reproducible():
+    from driftguard.data.split import manifest
+    m=manifest(list(range(100)),list(range(100)))
+    assert m["algorithm_version"]=="split-v2" and m["embargo_s"]==0 and len(m["config_hash_v2"])==64
