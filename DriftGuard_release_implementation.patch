@@ -1,0 +1,1331 @@
+diff --git a/.dockerignore b/.dockerignore
+index 97e075b..6b4e7b2 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -3,3 +3,6 @@ data
+ .git
+ __pycache__
+ *.db
++experiments/generated
++reports/private
++models/local
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..3e13767
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,31 @@
++name: ci
++on: [push, pull_request]
++jobs:
++  test:
++    runs-on: ubuntu-latest
++    env:
++      OMP_NUM_THREADS: '2'
++      OPENBLAS_NUM_THREADS: '2'
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: '3.12'
++      - run: pip install -r requirements.lock.txt
++      - run: pip check
++      - run: ruff check src tests dashboard
++      - run: python -m pytest -q
++      - run: PYTHONPATH=src python -m driftguard.pipeline.release --mode synthetic --output /tmp/release-smoke.json
++  docker:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - run: mkdir -p experiments/generated models/local && docker compose config --quiet
++      - run: docker compose up --build -d --wait --wait-timeout 120
++      - run: |
++          curl --fail --retry 5 --retry-delay 1 http://localhost:8000/health
++          curl --fail http://localhost:8000/ready
++          curl --fail http://localhost:8000/v1/experiments/summary
++          curl --fail http://localhost:8501/_stcore/health
++      - if: always()
++        run: docker compose down -v
+diff --git a/.gitignore b/.gitignore
+index d9692e6..11a9eb3 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -7,3 +7,6 @@ data/raw/
+ .env
+ driftguard.db
+ *.db
++experiments/generated/
++reports/private/
++models/local/
+diff --git a/Dockerfile b/Dockerfile
+index b0bc2a1..40fad38 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,9 +1,13 @@
+ FROM python:3.12-slim
+ WORKDIR /app
+ COPY requirements.lock.txt .
+-RUN pip install --no-cache-dir -r requirements.lock.txt
++RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
++    && rm -rf /var/lib/apt/lists/* \
++    && pip install --no-cache-dir -r requirements.lock.txt
+ COPY src ./src
+ COPY dashboard ./dashboard
++COPY experiments/*.json ./experiments/
++COPY configs ./configs
+ ENV PYTHONPATH=/app/src DRIFTGUARD_DB=/data/driftguard.db
+ RUN useradd -m app && mkdir -p /data && chown app /data
+ USER app
+diff --git a/Makefile b/Makefile
+index 6bd9b18..7f56f2d 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,8 +1,24 @@
++PY := .venv/bin/python
++MODE ?= synthetic
++OUTPUT ?= experiments/generated/release.json
++
+ setup:
+ 	python3 -m venv .venv && .venv/bin/pip install -r requirements.lock.txt
++
++data:
++	PYTHONPATH=src $(PY) -c 'from driftguard.pipeline.release import load_real; from pathlib import Path; print("Synthetic mode: no data download") if "$(MODE)" == "synthetic" else print({k:len(v) for k,v in load_real(Path("data/raw/train_transaction.csv"),Path("data/split_manifest.json"))[0].items()})'
++
++train:
++	PYTHONPATH=src $(PY) -m driftguard.pipeline.release --mode $(MODE) --output $(OUTPUT)
++
++eval:
++	$(PY) -c 'import json; d=json.load(open("$(OUTPUT)")); print(json.dumps({"scope":d["scope"],"model_summary":d["model_summary"],"runs":len(d["runs"])},indent=2))'
++
+ test:
+-	.venv/bin/python -m pytest -q
++	$(PY) -m pytest -q
++
+ lint:
+-	.venv/bin/ruff check src tests
++	$(PY) -m ruff check src tests dashboard
++
+ serve:
+-	.venv/bin/python -m uvicorn driftguard.serve.app:app --app-dir src --port 8000
++	$(PY) -m uvicorn driftguard.serve.app:app --app-dir src --port 8000
+diff --git a/README.md b/README.md
+index 9afec04..276ffe3 100644
+--- a/README.md
++++ b/README.md
+@@ -1,4 +1,52 @@
+-# DriftGuard AI (provisional dev)
+-MP-12.1 Drift Detection That Alerts Only When It Matters. Provisional public development; official university repo pending division/team/allotment.
+-Synthetic fixtures are pipeline smoke tests, NOT empirical results.
+-Run: `make setup && make test`
++# DriftGuard AI
++**MP-12.1 — Alert-Precision Evaluation of Drift Detection with Label-Free Performance Estimation.** Sanjivani University, TY B.Tech AI & DS. Provisional development repository; official team metadata/guide signatures are not fabricated.
++
++The system studies whether performance-aware monitoring can suppress harmless drift alarms without missing harmful model degradation. IEEE-CIS is a chronological, imbalanced fraud-classification case study. TransactionDT is relative seconds, not a calendar timestamp.
++
++## Evidence available before final test
++
++| Reported validation model | AP / AUPRC | AUROC | Brier |
++|---|---:|---:|---:|
++| Train prior | 0.0343 | 0.500 | 0.0332 |
++| Logistic (9 features) | 0.0907 | 0.6736 | 0.2130 |
++| LightGBM (9 features) | 0.1479 | 0.7725 | 0.1413 |
++| LightGBM (38 features) | 0.4684 | 0.8869 | 0.0805 |
++| Expanded isotonic (reported) | not compared here | — | 0.0237 |
++| Expanded Platt (reported) | 0.4678 (one seed) | — | 0.0246 |
++
++These are historical committed aggregate results, not newly reproduced by the guarded release runner. The 5-week historical replay AP falls from 0.5960 to 0.3832; TransactionAmt KS/PSI statistics remain small. This does **not** establish that all detectors miss the decline. The six historical simulated scenario summaries are illustrative only, not an actual episode-level evaluation. The new runner writes separately scoped, reproducible aggregates; no real-data rerun is claimed until its output exists.
++
++## Reproduce the release
++
++Python 3.12. Linux/macOS or Windows WSL for Make targets. Install the pinned dependencies in a clean virtual environment. Test partition access is not available through the runner.
++
++```sh
++make setup
++make test
++make lint
++make train MODE=synthetic OUTPUT=experiments/generated/smoke.json
++make eval OUTPUT=experiments/generated/smoke.json
++```
++
++`synthetic` is generated-data smoke evidence only. CI runs it with three explicit seeds, without any IEEE-CIS data. For an authorized, already downloaded IEEE-CIS `train_transaction.csv` at `data/raw/`:
++
++```sh
++make data MODE=real
++make train MODE=real OUTPUT=experiments/generated/release.json
++make eval OUTPUT=experiments/generated/release.json
++```
++
++The loader verifies SHA256 and frozen split-v2 membership with ID/time metadata only, then skips sealed rows before parsing features or labels. It checks every partition count and ID hash. `configs/release.yaml` uses the JSON-compatible YAML subset; the protocol is proposed, not fabricated guide approval. The first validation window tunes prediction threshold, subsequent windows assess policies. Calibration is fit only on the calibration partition. The runner reports proposed-protocol accuracy-based CBPE alongside AP/F1/prevalence, actual same-metric accuracy, seed variance, policy counts and false alarms per equivalent 30-day month. Label delay is simulated; natural and perturbed streams are explicitly distinguished. It refuses to overwrite output records. No dataset, model weights, or row-level predictions are uploaded.
++
++```sh
++mkdir -p experiments/generated models/local
++docker compose up --build -d --wait
++# Dashboard http://127.0.0.1:8501 ; API http://127.0.0.1:8000/docs
++# Stop: docker compose down
++```
++
++The API serves historical aggregate files under explicit evidence scopes and the optional local generated aggregate at `experiments/generated/release.json` (mount is read-only). By default the prediction endpoint remains a labelled synthetic demo. To serve the actual local trained classifier, run the release CLI with `--model-dir models/local/release` and set `DRIFTGUARD_MODEL_DIR=/model-store/release` before Docker Compose up (for local uvicorn use an absolute local model path). Files are ignored by Git; native LightGBM model hash and exact 38-feature schema are verified on load, and selected calibration and threshold are applied. Synthetic exports stay labelled synthetic. Only trusted locally generated artifacts should be loaded. For a local non-Docker run use `make serve` and `.venv/bin/streamlit run dashboard/app.py` in a separate shell. Do not expose the app publicly without authentication and security review.
++
++## Remaining acceptance gates
++
++Authorized real-data rerun of new code, review of proposed evaluation protocol and CBPE limitations, independent exact-commit review, hosted CI/Docker result, official Week 11 test gate and academic deliverables with genuine human signatures. The expanded model's existing scores and historical replay are prior reported evidence; never replace the untouched final test with validation results. See `docs/RELEASE_RUNBOOK.md` and `reports/ACADEMIC_DRAFT.md`.
+diff --git a/RELEASE_CANDIDATE.md b/RELEASE_CANDIDATE.md
+index 44b7b96..e7b7881 100644
+--- a/RELEASE_CANDIDATE.md
++++ b/RELEASE_CANDIDATE.md
+@@ -1,10 +1,5 @@
+-# DriftGuard AI — Release Candidate
+-MP-12.1, Sanjivani University. Test sealed Week 11.
+-## Verified results
+-Baseline majority AUPRC 0.0343; logistic 0.0907; LightGBM 9-feat 0.148; expanded 38-feat 0.468 AUROC 0.887; isotonic Brier 0.0237, Platt 0.0246.
+-Replay AUPRC 0.596→0.383 over validation weeks; KS/PSI low — statistical detectors miss degradation, performance-aware needed.
+-Simulated policy: combined precision 1.0 recall 0.667; confident-wrong missed by all.
+-## System
+-FastAPI+SQLite+Streamlit+Docker+CI(PR#1). 28 tests.
+-## Remaining academic gates
+-Week 11 test, signed logs, report/poster/demo/viva with human team, official repo naming.
++# DriftGuard AI - pre-Week-11 implementation candidate
++
++Historical validation evidence is listed in README.md and original immutable experiment JSON. The previous 86c2f08 summary did not establish release acceptance. Amount-only KS/PSI alongside falling AP motivates monitoring, not measured failure of all statistical detectors. Historical scenario summaries are illustrative, not empirical alert episodes. The new guarded runner and aggregate interface are for independent verification; no final test is accessed.
++
++See docs/RELEASE_RUNBOOK.md for reproducibility, protocol limitations and actual open acceptance gates. Real-data run, current hosted CI/Docker, independent review and academic approval remain required. The API's live prediction endpoint is labelled synthetic, while the dashboard can consume scoped historical and generated validation aggregates.
+diff --git a/configs/release.yaml b/configs/release.yaml
+new file mode 100644
+index 0000000..e9f430c
+--- /dev/null
++++ b/configs/release.yaml
+@@ -0,0 +1,29 @@
++{
++  "version": "rc-v1-proposed",
++  "metric_name": "accuracy",
++  "delta": 0.04,
++  "consecutive": 2,
++  "min_n": 100,
++  "horizon_s": 1209600,
++  "late_horizon_s": 604800,
++  "label_delay_s": 604800,
++  "equivalent_month_s": 2592000,
++  "ks": 0.2,
++  "psi": 0.25,
++  "mmd": 0.1,
++  "missing": 0.15,
++  "mean_score_delta": 0.08,
++  "min_event_recall": 0.5,
++  "max_false_alarms_month": 2.0,
++  "reference_sample_n": 256,
++  "calibration": "platt",
++  "threshold_grid": [
++    0.1,
++    0.2,
++    0.3,
++    0.4,
++    0.5
++  ],
++  "label_schedule_simulated": true,
++  "approved_by": null
++}
+diff --git a/dashboard/app.py b/dashboard/app.py
+index 30d1895..161e957 100644
+--- a/dashboard/app.py
++++ b/dashboard/app.py
+@@ -1,23 +1,112 @@
++"""Monitoring dashboard; reported historical, generated empirical and smoke scopes stay separate."""
+ import json
+ import os
+ import urllib.request
+ 
++import pandas as pd
+ import streamlit as st
+ 
+-API=os.environ.get("DRIFTGUARD_API","http://127.0.0.1:8000")
+-st.set_page_config(page_title="DriftGuard AI",layout="wide")
++API = os.environ.get("DRIFTGUARD_API", "http://127.0.0.1:8000")
++st.set_page_config(page_title="DriftGuard AI", layout="wide", page_icon="🛡️")
+ st.title("DriftGuard AI")
+-st.caption("SYNTHETIC MODE — no empirical results until guide/allotment approval. Test partition sealed.")
++st.caption("MP-12.1 · Pre-Week-11 validation · final test sealed")
++
++
+ def fetch(path):
+     try:
+-        with urllib.request.urlopen(API+path,timeout=2) as r: return json.loads(r.read())
+-    except (OSError,ValueError) as e: return {"error":str(e),"empty_state":True}
+-health=fetch("/health"); summary=fetch("/v1/monitoring/summary")
+-tabs=st.tabs(["Overview","Drift Analysis","Performance","Alert Center","Policy Comparison","Experiment Lab","Model Registry"])
++        with urllib.request.urlopen(API+path, timeout=5) as r:
++            return json.loads(r.read())
++    except (OSError, ValueError):
++        return {"error": "API unavailable"}
++
++
++health, summary = fetch("/health"), fetch("/v1/monitoring/summary")
++artifacts = fetch("/v1/experiments/summary").get("artifacts", {})
++
++
++def record(name):
++    return artifacts.get(name, {}).get("records")
++
++
++historic = record("replay_windows") or []
++generated = record("generated")
++if health.get("status") != "ok":
++    st.warning("API unreachable. Start the API to load experiment results.")
++if generated:
++    st.info(f"Generated evidence: {generated['scope']} · config {generated['config_hash'][:12]}")
++else:
++    st.info("Historical validation aggregates are recorded results; generated policy replay is not yet connected.")
++
++tabs = st.tabs(["Overview", "Drift Analysis", "Performance", "Alert Center", "Policy Comparison", "Experiment Lab", "Model Registry"])
+ with tabs[0]:
+-    st.metric("API health",health.get("status","unreachable")); st.json(summary)
+-    if st.button("Synthetic replay (labelled)"): st.info("Replay via POST /v1/predictions with synthetic fixture rows.")
+-for i,name in enumerate(["Drift Analysis","Performance","Alert Center","Policy Comparison","Experiment Lab","Model Registry"],1):
+-    with tabs[i]:
+-        st.write(f"{name} — synthetic fixture only; real outputs after academic approval.")
+-        st.json(summary)
++    cols = st.columns(3)
++    cols[0].metric("API", health.get("status", "unreachable"))
++    cols[1].metric("Historical validation rows", sum(w["n"] for w in historic) if historic else "—")
++    if historic:
++        drop = (historic[-1]["auprc"] / historic[0]["auprc"]-1)*100
++        cols[2].metric("Historical AUPRC change", f"{drop:.1f}%")
++        st.line_chart(pd.DataFrame(historic).set_index("window")[["auprc"]])
++        st.caption("Relative-week retrospective AUPRC, not a claim that a label-free estimator detected the decline.")
++    else:
++        cols[2].metric("Historical AUPRC change", "—")
++    st.subheader("Synthetic prediction service")
++    st.json(summary)
++
++with tabs[1]:
++    st.subheader("Historical natural replay · transaction amount")
++    if historic:
++        st.line_chart(pd.DataFrame(historic).set_index("window")[["ks_amt", "psi_amt"]])
++        st.caption("These statistics cover TransactionAmt only, not all-feature drift.")
++    else:
++        st.info("No historical replay aggregate available.")
++
++with tabs[2]:
++    st.subheader("Reported expanded-model validation")
++    expanded = record("expanded") or {}
++    rows = [{"seed": seed, **v} for seed, v in expanded.items() if isinstance(v, dict) and "auprc" in v]
++    if rows:
++        st.dataframe(pd.DataFrame(rows), width="stretch")
++    else:
++        st.info("No model aggregate available.")
++    if generated:
++        st.subheader("Generated post-tuning assessment · " + generated["scope"])
++        st.json(generated["model_summary"])
++
++with tabs[3]:
++    st.subheader("Generated alert episodes")
++    if generated:
++        run_idx = st.selectbox("Seed", range(len(generated["runs"])), format_func=lambda i: str(generated["runs"][i]["seed"]))
++        run = generated["runs"][run_idx]
++        scenario = st.selectbox("Scenario", list(run["scenarios"]))
++        evidence = run["scenarios"][scenario]
++        st.caption(evidence["scope"] + " · simulated label delay; offline maturity cutoff")
++        for policy, result in evidence["policies"].items():
++            with st.expander(policy):
++                st.dataframe(pd.DataFrame(result["outcomes"]))
++    else:
++        st.info("No generated alert episodes. Historical scenario examples are shown separately under Policy Comparison.")
++
++with tabs[4]:
++    if generated:
++        data = [{"policy": policy, **{k: v for k, v in r.items() if k != "outcomes"}} for policy, r in evidence["policies"].items()]
++        st.dataframe(pd.DataFrame(data), width="stretch")
++        st.bar_chart(pd.DataFrame(data).set_index("policy")[["precision", "recall"]])
++    old = (record("policy_comparison") or {}).get("policies", {})
++    if old:
++        st.subheader("Illustrative simulated scenarios (not empirical episode evaluation)")
++        st.dataframe(pd.DataFrame([{"policy": p, "precision": r["precision"], "recall": r["recall"]} for p, r in old.items()]))
++    if not generated:
++        st.info("Run the release pipeline to populate actual episode-level evaluation.")
++
++with tabs[5]:
++    if generated:
++        st.subheader("Label-free estimate versus mature-label actual accuracy")
++        windows = pd.DataFrame(evidence["windows"]).set_index("window")
++        st.line_chart(windows[["estimated_metric", "actual_metric"]])
++        st.json({k: evidence[k] for k in ("estimate_mae", "estimate_bias", "ci_coverage", "observation_cutoff_rel_s")})
++    else:
++        st.info("Generated experiment unavailable; run the packaged pipeline.")
++
++with tabs[6]:
++    st.subheader("Aggregate registry")
++    st.dataframe(pd.DataFrame([{"artifact": name, "scope": item["scope"], "available": item["records"] is not None} for name, item in artifacts.items()]))
+diff --git a/docker-compose.yml b/docker-compose.yml
+index fe6329c..a1e283e 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -2,11 +2,25 @@ services:
+   api:
+     build: .
+     ports: ["127.0.0.1:8000:8000"]
+-    volumes: ["driftguard-data:/data"]
++    volumes: ["driftguard-data:/data", "./experiments/generated:/app/experiments/generated:ro", "./models/local:/model-store:ro"]
++    environment:
++      DRIFTGUARD_MODEL_DIR: "${DRIFTGUARD_MODEL_DIR:-}"
++    healthcheck:
++      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/ready')"]
++      interval: 5s
++      timeout: 3s
++      retries: 12
+   dashboard:
+     build: .
+     command: streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+     environment: {DRIFTGUARD_API: "http://api:8000"}
+     ports: ["127.0.0.1:8501:8501"]
+-    depends_on: [api]
++    depends_on:
++      api:
++        condition: service_healthy
++    healthcheck:
++      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8501/_stcore/health')"]
++      interval: 5s
++      timeout: 3s
++      retries: 12
+ volumes: {driftguard-data: {}}
+diff --git a/docs/DEMO_VIVA.md b/docs/DEMO_VIVA.md
+new file mode 100644
+index 0000000..318e56e
+--- /dev/null
++++ b/docs/DEMO_VIVA.md
+@@ -0,0 +1,22 @@
++# Demonstration rehearsal & viva (draft)
++
++8-minute script: 0:00-2:00 explain problem, dataset and chronological evaluation. Explain the 35.7% historical validation AP decline and why amount-only drift statistics cannot establish alert performance. 2:00-6:00 show `/health`, `/v1/experiments/summary`, dashboard's scope badge, generated calibration, scenario windows, actual/estimated accuracy, policy alert/event counts and selected episode outcome. Generate a synthetic-safe smoke output in advance; replay authorized real validation only where the dataset is present. 6:00-8:00 show headline validation model table, actual generated policy comparison, failure case and constraints. Do not stage a false production alert or call synthetic evidence real. Record an 8-minute fallback video from the working application, not a mockup.
++
++## Viva prompts and short answers
++1. Why AUPRC? It describes positive-class ranking in imbalanced fraud classification; prevalence is the prior-only reference. It is not alert precision.
++2. Why chronological split? Random split can leak future patterns. Frozen time boundaries and ID hashes are verified before loading features; test rows are skipped.
++3. What is TransactionDT? Relative seconds, not an absolute calendar date.
++4. Why separate calibration? The model is trained on train, calibration learns probability reliability on a separate partition; assessment follows the threshold-tuning window.
++5. Why compare Brier? It measures squared probability error, not accuracy. Lower is better; compare with prior-only.
++6. KS versus PSI? KS is a maximum CDF difference, PSI is binned distribution shift; population shifts may not degrade performance.
++7. What is MMD? Sample kernel distribution discrepancy; a multivariate reference/current signal. Sample limit controls quadratic kernel cost.
++8. What does CBPE estimate? Expected thresholded confusion/accuracy using calibrated probabilities; interval conditional on calibration and sampling assumptions.
++9. Can CBPE catch all concept drift? No. Confidence may remain high while labels change, yielding confident-but-wrong estimates.
++10. How are real and simulated shifts differentiated? Explicit scopes and scenario configurations, never mix illustrative scenarios with empirical replay.
++11. How are alert outcomes measured? Deduplicate continuous firing, one-to-one events per policy, true before event, late after onset, false unmatched; counts plus denominators.
++12. What is false alarm/month? False unmatched episodes divided by eligible monitoring duration, scaled to 30 days of relative time.
++13. Why no alert is not a win? Precision undefined with zero alerts and recall zero if events exist. Report constraints and counts.
++14. What is a limitation of AP decline? Prevalence changes impact AP and only amount KS/PSI was measured historically, so causes and all-detector failure cannot be inferred.
++15. What distinguishes Level 3? Served working interface, monitoring, tests, documented failure modes and ablation, subject to academic approval.
++16. What has AI contributed? Disclose Muse/ChatGPT generated code/review/test/doc drafts. Humans must explain and verify work and commit actual contributions.
++17. Which metrics come from final test? None yet. Week 11 requires frozen protocol and authorized single evaluation.
+diff --git a/docs/RELEASE_RUNBOOK.md b/docs/RELEASE_RUNBOOK.md
+new file mode 100644
+index 0000000..c03450f
+--- /dev/null
++++ b/docs/RELEASE_RUNBOOK.md
+@@ -0,0 +1,25 @@
++# Release runbook and acceptance evidence
++
++Base snapshot: 86c2f08. This implementation replaces the unsafe import-time legacy advanced/real/replay runners with a single explicit, immutable, pre-Week-11 command. The 38-feature list is the recorded TransactionAmt, addr, dist, four numeric card columns, C1-C14 and D1-D15 cohort. Actual model training/calibration is executed by the guarded runner. Source files and all original historical experiments are retained; legacy entry points delegate to the safe CLI.
++
++## Muse execution (no human coding)
++1. Fetch review branch and run `make setup; make lint; make test`. Record environment and exact commit; do not invent CI result.
++2. `make train MODE=synthetic OUTPUT=experiments/generated/smoke.json` then `make eval OUTPUT=experiments/generated/smoke.json`.
++3. On the environment with authorized IEEE-CIS data, run `make data MODE=real` then `make train MODE=real OUTPUT=experiments/generated/release.json`. If an output exists, use a new path and configure `DRIFTGUARD_AGGREGATE_FILE`. Do not delete the old record. No final test mode exists. Guide protocol approval remains a human gate; the bundled defaults are explicitly proposed.
++4. Run `docker compose up --build -d --wait`, verify `/health`, `/ready`, `/v1/experiments/summary`, `/_stcore/health`; view dashboard in browser. Keep local-only ports. Report exact-host CI and container evidence. Export only safe aggregate records after verifying Kaggle terms and guide permission, never rows or weights.
++5. Ember independently reviews the code, protocol and generated output. Record exact commit and observed evidence in PR. No self-approval. PR #1's earlier checks must not be described as latest revision checks; consolidate/supersede only after review.
++
++## Evaluation limitations
++- Proposed event metric is thresholded accuracy (CBPE's matching estimate); accuracy can obscure minority class degradation, so report AP/F1 alongside it and limit scientific claims. Estimate intervals cover conditional sampling uncertainty, not calibration failure. Report all undefined/zero-event cases. One-to-one episode matching counts true (before event) separately from late. Continuous firing is one episode. Simulated delay uses a fixed 7-day schedule; offline cutoff matures all evaluated labels. No claim of real-world label delay measurements or live production guarantees.
++- First chronological validation window tunes prediction threshold; subsequent windows assess policies. Detector/alert thresholds are fixed proposed parameters, not externally approved or selected on final test. No further tuning on assessment output. Natural and controlled perturbation outcomes are distinct. Confidence/label changes may be undetectable by label-free methods.
++- Feature distribution comparison uses bounded deterministic sampled reference/current points; MMD is a biased RBF sample statistic, not a formal hypothesis test. PSI bins cover out-of-range values and missingness is measured separately. No multiple-testing significance claim is made.
++- The source file is hashed and membership validated; trusted local file must be kept immutable while running. Dataset ID is TransactionID, not a persistent customer ID. Entity identity leakage beyond available IDs must be acknowledged.
++- API defaults to a synthetic fixture. Optional private native model export (`--model-dir models/local/release`) enables actual configured-model inference with schema and hash checks; real-data export must be generated in authorized environment. Dashboard is aggregate integration; no claim that local services are production-secure or that human academic gates have passed.
++
++## Final checklist
++- [ ] Exact latest-host CI + Docker pass (not old PR #1 evidence).
++- [ ] Authorized real-data generated aggregate, reproduced by independent reviewer; protocol approval recorded.
++- [ ] Natural and simulated results separated, policy comparison/ablation generated from records.
++- [ ] Dashboard verified with real generated aggregate.
++- [ ] Week 11 frozen test authorized and executed once under guide rules (not implemented here).
++- [ ] Actual signed weekly logs, student contributions, official repository naming, report, poster, 8-minute live demo and fallback recording.
+diff --git a/pyproject.toml b/pyproject.toml
+index ba3cc83..dcea1ee 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -5,7 +5,7 @@ build-backend="setuptools.build_meta"
+ name="driftguard-ai"
+ version="0.1.0"
+ requires-python=">=3.12"
+-dependencies=["fastapi","pydantic","scikit-learn","scipy","numpy"]
++dependencies=["fastapi==0.168.4","pydantic==2.14.4","scikit-learn==1.10.0","scipy==1.18.1","numpy==2.5.5","pandas==3.1.2","lightgbm==4.7.0","streamlit==1.69.0","uvicorn==0.58.0"]
+ [tool.setuptools.packages.find]
+ where=["src"]
+ [tool.pytest.ini_options]
+diff --git a/reports/ACADEMIC_DRAFT.md b/reports/ACADEMIC_DRAFT.md
+new file mode 100644
+index 0000000..4832150
+--- /dev/null
++++ b/reports/ACADEMIC_DRAFT.md
+@@ -0,0 +1,39 @@
++# Alert-Precision Evaluation of Drift Detection with Label-Free Performance Estimation
++**DriftGuard AI - MP-12.1; Sanjivani University, TY B.Tech AI & DS, AY 2026-27.** Pre-final evaluation draft. Student/team/guide details, signatures and review dates must be provided and verified by the actual team. No final-test result is available before Week 11.
++
++## Abstract
++Real-world deployed classifiers can degrade while their input distributions appear stable. This work develops a monitoring system to compare statistical feature drift with confidence-based performance estimation. IEEE-CIS fraud training records serve as the relative-time case study, using chronological train/calibration/validation/test partitions (354,324/59,054/88,581/88,581 records). Historical validation aggregates show average precision increasing from a 0.0343 prior baseline to 0.4684 for a 38-feature LightGBM classifier, with mean AUROC 0.8869. For the reported expanded calibration experiment, isotonic Brier was 0.0237 versus approximately 0.080 uncalibrated. Over five validation windows, AP decreased from 0.5960 to 0.3832 despite small TransactionAmt KS and PSI values. This illustrates the motivation for performance monitoring, but does not establish statistical-policy failure or CBPE success. A guarded release runner implements calibrated estimates and episode-level policy scoring for natural and simulated shift, separating historical illustrative results from newly generated empirical evidence. The final test remains sealed; final claims are conditional on authorized reproduction and independent review.
++
++## 1. Introduction and objective
++Models trained on historical data can experience distribution changes after deployment. Covariate shift can be harmless or harmful; concept shift can degrade performance without a large visible marginal feature shift. Fraud prediction is imbalanced, so average precision and minority-class metrics accompany accuracy. The primary monitoring question is whether performance-aware policy reduces false alarms without unacceptably sacrificing event recall. The handbook requires KS, PSI, MMD versus label-free performance estimation, alert precision, lead time, false alarms per month and correlation of detector firing with actual accuracy fall. Level 3 requires served interface, monitoring, tests, a documented failure mode and ablation evidence. This draft does not claim Level 3 acceptance.
++
++## 2. Dataset and split
++Kaggle IEEE-CIS Fraud Detection competition training data. TransactionDT is relative seconds. Reported train_transaction 590,540 rows x 394 columns; train_identity 144,233 x 41. The release cohort uses transaction data only (38 features). Identities are not newly joined in this runner. Data and model weights are not committed. The manifest records dataset SHA256, ordered transaction-ID hashes, split boundaries (8,745,798; 10,438,003; 13,151,880 relative seconds), counts and version. IEEE-CIS test competition files were not downloaded in the reported workflow. The internal chronological 88,581-record final partition is separate and sealed until Week 11. A metadata-only pass verifies membership; authorized rows only are parsed for target/features. TransactionID is not a reliable persistent customer identity; cross-user leakage cannot be excluded solely by unique transaction IDs.
++
++## 3. System and methodology
++Architecture: local authorized dataset -> verified split loader -> LightGBM -> held-out Platt/isotonic calibration -> threshold from first validation window -> remaining chronological windows -> statistical reference statistics and calibrated CBPE accuracy -> separate alert policy state and episode matching -> immutable aggregate JSON -> FastAPI -> Streamlit. SQLite stores prediction responses; default prediction service is synthetic, and optional trusted local native model export enables calibrated 38-feature inference. Docker runs two services, local-only by default. Exact environment and evidence generated by CLI recorded separately. Reference data and preprocessing use train only. Proposed protocol version rc-v1-proposed and thresholds are in configs/release.yaml; do not sign as approved before guide confirmation. Accuracy is the CBPE estimand; AUPRC is a classifier metric and must not be treated as an estimated accuracy. Include F1, precision, recall, Brier, prevalence and count. The first chronological validation window is tuning, subsequent windows assessment. Repeated seeds 42, 43, 44; assess mean and standard deviation, not best seed. Simulated perturbations apply to actual copied validation rows (missingness, amount scaling, label relation change). A calibrated estimator cannot necessarily detect confident-but-wrong changes. Label availability is simulated seven-day delay with offline maturity cutoff, not factual fraud-confirmation timing. The policy comparison must report actual counts and denominators; no alerts or no events can yield undefined precision/recall.
++
++## 4. Historical reported results (validation, not test)
++| Model | AP | AUROC | Brier |
++|---|---:|---:|---:|
++| Prior | 0.0343 | 0.5000 | 0.0332 |
++| Logistic nine-feature | 0.0907 | 0.6736 | 0.2130 |
++| LightGBM nine-feature uncalibrated three-seed mean | 0.1479 | 0.7725 | 0.1413 |
++| LightGBM expanded uncalibrated three-seed mean | 0.4684 | 0.8869 | 0.0805 |
++| Expanded isotonic (reported) | not established here | - | 0.0237 |
++| Expanded Platt (reported single seed AP) | 0.4678 | - | 0.0246 |
++
++Historical weekly replay (15d0816): 17: n=17,747 AP .5960 KS .0362 PSI .0135; 18: 19,622 .4855 .0230 .0132; 19: 18,630 .4478 .0286 .0127; 20: 18,460 .4033 .0130 .0100; 21: 14,122 .3832 .0240 .0133. Total 88,581; relative AP decrease 35.7%. Prevalence varied from .0304 to .0359; AP is prevalence-sensitive. These are retrospective observed values, not evidence of actual policy detection. Historical illustrative simulated summaries (4c3327f): threshold and CBPE 1/1 precision, 1/3 recall; statistical 2/3 precision, 2/3 recall; combined 2/2 precision, 2/3 recall. All miss confident-but-wrong. Small illustrative cases do not establish superiority. Do not combine them with generated policy evaluation.
++
++## 5. Generated experiment evaluation (to be filled from immutable outputs)
++Use real_validation aggregate from new runner; record exact SHA/config/dataset/manifest, library versions, seed summaries, runtime/RSS/inference latency. For each scenario and policy present episode/event counts, true and false alerts, late, missed, pending, precision/recall, false alarms per equivalent month, lead time and latency. Estimate accuracy MAE/bias and CI coverage; correlate statistical policy firing with accuracy falling only when data support it. Report no-event cases and conditional sampling uncertainty. CBPE depends on calibration under shift. Compare combined against statistical/performance/threshold policies as component-level ablation; avoid a superiority claim if constraints not met. Reserve final sealed test results and final model card update for authorized Week 11.
++
++## 6. Reliability, deployment and limitations
++Data/time provenance verified; hash mismatch and forbidden test processing fail closed. Output paths are exclusive. Input perturbations are explicit, not fabricated metrics. API/dashboard display scoped historical and generated aggregate evidence and empty states. Local software tests cover manifest integrity, sealed-label/feature skipping, imports, PSI out-of-range, scoring and dashboard/API integration. Hosted current-commit CI/Docker proof and independent review must still be recorded. No raw data or model artifact is redistributed. Fraud detection has financial impacts and uneven errors across populations; no real deployment or automated transaction blocking is claimed. Imbalance, anonymized features and approximate label availability limit external validity. The model's confident errors are a critical negative finding. Use proper guide-approved protocol before the final test.
++
++## 7. Submission package and evidence ledger
++- Report draft: this source; expand actual generated findings, diagrams, verified literature and Week 11 outputs to the required 25-40 page A4 report (11/12 pt serif, 1.15 line spacing, IEEE numbered references, 12-20 verified sources). Do not pad pages or invent citations.
++- A1 poster: navy/gold, problem/data/method/results/limitations, headline table at centre. Final test and signatures intentionally blank.
++- Live 8-minute demo: 0:00-2:00 problem, dataset and protocol; 2:00-6:00 start local dashboard, select generated scope and scenario, inspect actual/estimated performance and alert outcomes; 6:00-8:00 headline validation evidence, ablation, limitations, final test gate. Record fallback video only from actual running application after integration.
++- Human-authored contribution matrix: team member 1 / 2 / 3, actual commits, PR review and viva responsibilities. No invented names or signatures. 10 of 12 signed weekly logs required; prepare weekly rows with dates, attempt, number, learning, next action, guide signature; signatures must be genuine.
++- Reference starter (verify exact publication details and complete required 12-20 refs): Mini Project Handbook 2026-27 §2.4, §3, §4.12 MP-12.1; official Kaggle IEEE-CIS data/competition rules; LightGBM documentation and original paper; scikit-learn calibration and classification metric documentation; NannyML CBPE methodology; KS statistic and PSI definition sources; MMD kernel two-sample test paper; temporal distribution shift literature. Do not submit incomplete reference entries as final citations.
+diff --git a/src/driftguard/pipeline/advanced.py b/src/driftguard/pipeline/advanced.py
+index 322ed2a..de4331e 100644
+--- a/src/driftguard/pipeline/advanced.py
++++ b/src/driftguard/pipeline/advanced.py
+@@ -1,25 +1,5 @@
+-import json,time,numpy as np,pandas as pd
+-from lightgbm import LGBMClassifier
+-from sklearn.linear_model import LogisticRegression
+-from sklearn.isotonic import IsotonicRegression
+-from sklearn.impute import SimpleImputer
+-from sklearn.preprocessing import StandardScaler
+-from sklearn.pipeline import make_pipeline
+-from sklearn.metrics import average_precision_score,roc_auc_score,brier_score_loss
+-import sys; sys.path.insert(0,'src')
+-from driftguard.data.split import boundaries,assign
+-df=pd.read_csv("data/raw/train_transaction.csv",usecols=lambda c:c in("TransactionID","isFraud","TransactionDT","TransactionAmt") or c.startswith(("card","addr","dist")))
+-num=df.select_dtypes(include=[np.number]).columns.drop(["TransactionID","isFraud","TransactionDT"]).tolist()
+-b=boundaries(df.TransactionDT.tolist()); part=df.TransactionDT.map(lambda t:assign(t,b))
+-tr,ca,va=df[part=="train"],df[part=="calibration"],df[part=="validation"]
+-def met(y,p): return {"auprc":round(float(average_precision_score(y,p)),4),"auroc":round(float(roc_auc_score(y,p)),4),"brier":round(float(brier_score_loss(y,p)),4)}
+-out={}
+-for name,make in [("logistic",lambda s:make_pipeline(SimpleImputer(strategy="median"),StandardScaler(),LogisticRegression(max_iter=200,class_weight="balanced",random_state=s))),
+- ("lightgbm",lambda s:LGBMClassifier(n_estimators=300,learning_rate=0.05,num_leaves=31,class_weight="balanced",random_state=s,verbose=-1,n_jobs=2))]:
+- for seed in (42,43,44):
+-  m=make(seed); m.fit(tr[num],tr.isFraud)
+-  pc=m.predict_proba(ca[num])[:,1]; pv=m.predict_proba(va[num])[:,1]
+-  iso=IsotonicRegression(out_of_bounds="clip").fit(pc,ca.isFraud)
+-  out[f"{name}_{seed}"]={"uncal":met(va.isFraud,pv),"isotonic":met(va.isFraud,iso.predict(pv))}
+-  print(name,seed,out[f"{name}_{seed}"])
+-json.dump(out,open("experiments/advanced.json","w"),indent=1)
++"""Compatibility entry point; delegates to the guarded immutable release runner."""
++from driftguard.pipeline.release import main
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/driftguard/pipeline/experiment.py b/src/driftguard/pipeline/experiment.py
+index d3b4f34..b797187 100644
+--- a/src/driftguard/pipeline/experiment.py
++++ b/src/driftguard/pipeline/experiment.py
+@@ -14,4 +14,4 @@ def run_synthetic_baseline(seed=42):
+         out[name]={"auprc":auprc(y,p),"n_val":len(val),"synthetic":True,"seed":seed}
+     return out
+ def real_data_command():
+-    return "python -m driftguard.pipeline.experiment --real-data  # DO NOT RUN until guide/allotment approval + Week 4 gate"
++    return "python -m driftguard.pipeline.release --mode real --output experiments/generated/release.json"
+diff --git a/src/driftguard/pipeline/real.py b/src/driftguard/pipeline/real.py
+index 7082430..de4331e 100644
+--- a/src/driftguard/pipeline/real.py
++++ b/src/driftguard/pipeline/real.py
+@@ -1,31 +1,5 @@
+-"""Real-data baseline: majority + logistic, chronological partitions, test sealed."""
+-import argparse, json, time, resource
+-import numpy as np, pandas as pd
+-from sklearn.linear_model import LogisticRegression
+-from sklearn.impute import SimpleImputer
+-from sklearn.preprocessing import StandardScaler
+-from sklearn.pipeline import make_pipeline
+-from sklearn.metrics import average_precision_score, roc_auc_score, brier_score_loss, precision_score, recall_score, f1_score, confusion_matrix
+-from driftguard.data.split import boundaries, assign, assert_allowed
+-def metrics(y,p):
+-    pred=(p>=0.5).astype(int)
+-    return {"auprc":float(average_precision_score(y,p)),"auroc":float(roc_auc_score(y,p)),"brier":float(brier_score_loss(y,p)),
+-    "precision":float(precision_score(y,pred,zero_division=0)),"recall":float(recall_score(y,pred,zero_division=0)),
+-    "f1":float(f1_score(y,pred,zero_division=0)),"prevalence":float(y.mean()),"confusion":confusion_matrix(y,pred).tolist(),"n":int(len(y))}
+-def main():
+-    ap=argparse.ArgumentParser(); ap.add_argument("--seeds",default="42,43,44"); a=ap.parse_args()
+-    assert_allowed("train","fit"); assert_allowed("validation","threshold")
+-    t0=time.time()
+-    df=pd.read_csv("data/raw/train_transaction.csv",usecols=lambda c: c in ("TransactionID","isFraud","TransactionDT","TransactionAmt") or c.startswith(("card","addr","dist")))
+-    num=df.select_dtypes(include=[np.number]).columns.drop(["TransactionID","isFraud","TransactionDT"],errors="ignore").tolist()
+-    b=boundaries(df["TransactionDT"].tolist()); part=df["TransactionDT"].map(lambda t:assign(t,b))
+-    tr=df[part=="train"]; va=df[part=="validation"]
+-    results={"partitions":{k:int((part==k).sum()) for k in ["train","calibration","validation","test"]},"features":len(num),"runs":[]}
+-    for seed in [int(s) for s in a.seeds.split(",")]:
+-        prev=tr["isFraud"].mean(); maj=metrics(va["isFraud"].values,np.full(len(va),prev))
+-        m=make_pipeline(SimpleImputer(strategy="median"),StandardScaler(),LogisticRegression(max_iter=200,class_weight="balanced",random_state=seed))
+-        m.fit(tr[num],tr["isFraud"]); p=m.predict_proba(va[num])[:,1]; log=metrics(va["isFraud"].values,p)
+-        results["runs"].append({"seed":seed,"majority":maj,"logistic":log}); print(seed,log)
+-    results["runtime_s"]=round(time.time()-t0,1); results["peak_mem_mb"]=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024)
+-    json.dump(results,open("experiments_baseline.json","w"),indent=1); print(json.dumps(results["partitions"]),results["runtime_s"],"s")
+-if __name__=="__main__": main()
++"""Compatibility entry point; delegates to the guarded immutable release runner."""
++from driftguard.pipeline.release import main
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/driftguard/pipeline/release.py b/src/driftguard/pipeline/release.py
+new file mode 100644
+index 0000000..117382a
+--- /dev/null
++++ b/src/driftguard/pipeline/release.py
+@@ -0,0 +1,409 @@
++"""Guarded pre-Week-11 training and policy replay. No final-test mode exists."""
++from __future__ import annotations
++
++import argparse
++import hashlib
++import json
++import platform
++import time
++from datetime import UTC, datetime
++from pathlib import Path
++
++import numpy as np
++import pandas as pd
++from scipy.spatial.distance import cdist, pdist
++from scipy.stats import ks_2samp
++from sklearn.isotonic import IsotonicRegression
++from sklearn.linear_model import LogisticRegression
++from sklearn.metrics import average_precision_score, brier_score_loss, f1_score, roc_auc_score
++
++from driftguard.data.split import PARTITIONS, assert_allowed
++from driftguard.monitoring.detectors import cbpe
++
++FEATURES = ("TransactionAmt", "addr1", "addr2", "dist1", "dist2", "card1", "card2",
++            "card3", "card5", *(f"C{i}" for i in range(1, 15)),
++            *(f"D{i}" for i in range(1, 16)))
++META = ("TransactionID", "TransactionDT")
++TARGET = "isFraud"
++WEEK = 7 * 86400
++POLICIES = ("threshold", "statistical", "performance", "combined")
++
++
++def digest(value):
++    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
++
++
++def file_hash(path):
++    h = hashlib.sha256()
++    with Path(path).open("rb") as f:
++        for block in iter(lambda: f.read(2**20), b""):
++            h.update(block)
++    return h.hexdigest()
++
++
++def metadata_split(meta, manifest):
++    """Validate frozen membership using ID/time only, never sealed labels or features."""
++    if manifest["algorithm_version"] != "split-v2" or manifest["embargo_s"] != 0:
++        raise ValueError("unsupported manifest version or embargo; require explicit migration")
++    body = {k: v for k, v in manifest.items() if k not in {"config_hash", "config_hash_v2"}}
++    if digest(body) != manifest["config_hash_v2"] or manifest["config_hash"] != digest(body):
++        raise ValueError("manifest hash mismatch")
++    if meta.isna().any().any() or meta.TransactionID.duplicated().any():
++        raise ValueError("invalid or duplicate metadata")
++    b = manifest["boundaries_rel_s"]
++    edges = [b[k] for k in PARTITIONS[:-1]]
++    if edges != sorted(set(edges)):
++        raise ValueError("non-increasing boundaries")
++    part = np.array(PARTITIONS)[np.searchsorted(edges, meta.TransactionDT.to_numpy(), side="right")]
++    for name in PARTITIONS:
++        members = meta.loc[part == name].sort_values(["TransactionDT", "TransactionID"])
++        h = hashlib.sha256()
++        for entity in members.TransactionID:
++            h.update(f"{int(entity)}\n".encode())
++        if len(members) != manifest["counts"][name] or h.hexdigest() != manifest["id_hashes"][name]:
++            raise ValueError(f"frozen membership mismatch: {name}")
++    return part
++
++
++def load_real(csv_path, manifest_path):
++    manifest = json.loads(Path(manifest_path).read_text())
++    if file_hash(csv_path) != manifest["dataset_sha256"]["train_transaction"]:
++        raise ValueError("dataset SHA256 mismatch")
++    meta = pd.read_csv(csv_path, usecols=list(META), dtype={k: "int64" for k in META})
++    part = metadata_split(meta, manifest)
++    # Only authorized rows are parsed for feature and target values. CSV header is row zero.
++    skip = set((np.flatnonzero(part == "test") + 1).tolist())
++    cols = list(META) + [TARGET, *FEATURES]
++    dtype = {**{k: "float32" for k in FEATURES}, **{k: "int64" for k in META}, TARGET: "int8"}
++    rows = pd.read_csv(csv_path, usecols=cols, skiprows=lambda i: i in skip, dtype=dtype)
++    allowed = part != "test"
++    if not np.array_equal(rows.loc[:, list(META)].to_numpy(), meta.loc[allowed, list(META)].to_numpy()):
++        raise ValueError("authorized rows do not align with frozen metadata")
++    if not rows[TARGET].isin([0, 1]).all():
++        raise ValueError("invalid binary labels")
++    # Rehash detects accidental changes between passes; local Kaggle dataset is trusted input.
++    if file_hash(csv_path) != manifest["dataset_sha256"]["train_transaction"]:
++        raise ValueError("dataset changed during load")
++    return {k: rows.loc[part[allowed] == k].copy() for k in PARTITIONS[:-1]}, manifest
++
++
++def synthetic_parts(seed):
++    """Generated records for CI; never mixed with IEEE-CIS evidence."""
++    rng = np.random.default_rng(seed)
++    out = {}
++    pos = 0
++    for name, n in (("train", 800), ("calibration", 400), ("validation", 1200)):
++        x = rng.normal(size=(n, len(FEATURES))).astype("float32")
++        p = 1 / (1 + np.exp(-(1.8 * x[:, 0] - 1.4 * x[:, 1] - 1.3)))
++        y = rng.binomial(1, p)
++        frame = pd.DataFrame(x, columns=FEATURES)
++        frame[TARGET] = y
++        frame["TransactionID"] = np.arange(pos, pos+n)
++        frame["TransactionDT"] = np.arange(pos, pos+n) * (WEEK // 200)
++        out[name] = frame
++        pos += n
++    return out
++
++
++def metric(y, p, threshold):
++    pred = p >= threshold
++    bins = np.minimum((p*10).astype(int), 9)
++    ece = sum(float(np.mean(bins == i))*abs(float(np.mean(p[bins == i]))-float(np.mean(y[bins == i]))) for i in range(10) if (bins == i).any())
++    return {"n": len(y), "positives": int(np.sum(y)), "prevalence": float(np.mean(y)),
++            "auprc": float(average_precision_score(y, p)) if len(np.unique(y)) == 2 else None,
++            "auroc": float(roc_auc_score(y, p)) if len(np.unique(y)) == 2 else None,
++            "brier": float(brier_score_loss(y, p)), "ece": ece, "accuracy": float(np.mean(pred == y)),
++            "f1": float(f1_score(y, pred, zero_division=0)),
++            "precision": float(np.sum(pred & (y == 1)) / np.sum(pred)) if pred.any() else None,
++            "recall": float(np.sum(pred & (y == 1)) / np.sum(y)) if np.sum(y) else None}
++
++
++def make_model(mode, seed):
++    from lightgbm import LGBMClassifier
++    return LGBMClassifier(n_estimators=40 if mode == "synthetic" else 300, learning_rate=0.05, num_leaves=31,
++                          class_weight="balanced", random_state=seed, verbosity=-1, n_jobs=2)
++
++
++def logit(p):
++    p = np.clip(p, 1e-6, 1-1e-6)
++    return np.log(p/(1-p)).reshape(-1, 1)
++
++
++def fit_calibration(p, y):
++    assert_allowed("calibration", "calibrate")
++    platt = LogisticRegression().fit(logit(p), y)
++    iso = IsotonicRegression(out_of_bounds="clip").fit(p, y)
++    calibration = {"platt": {"coef": float(platt.coef_[0, 0]), "intercept": float(platt.intercept_[0])},
++                   "isotonic": {"x": iso.X_thresholds_.tolist(), "y": iso.y_thresholds_.tolist()}}
++    return {"uncalibrated": lambda x: x, "platt": lambda x: platt.predict_proba(logit(x))[:, 1],
++            "isotonic": iso.predict}, calibration
++
++
++def window_frames(frame):
++    return [(int(w), g.copy()) for w, g in frame.groupby(frame.TransactionDT // WEEK, sort=True)]
++
++
++def psi_fixed(ref, cur):
++    a, b = ref[np.isfinite(ref)], cur[np.isfinite(cur)]
++    if not len(a) or not len(b):
++        return None
++    edges = np.unique(np.quantile(a, np.linspace(0, 1, 11)))
++    interior = edges[1:-1] if len(edges) > 1 else edges
++    bins = np.r_[-np.inf, interior, np.inf]
++    r = np.histogram(a, bins)[0].astype(float) + 0.5
++    c = np.histogram(b, bins)[0].astype(float) + 0.5
++    r, c = r/r.sum(), c/c.sum()
++    return float(np.sum((c-r)*np.log(c/r)))
++
++
++class Reference:
++    def __init__(self, x, seed, limit=256):
++        self.rng = np.random.default_rng(seed)
++        self.limit = limit
++        self.x = self.sample(x)
++        self.median = np.nan_to_num(np.nanmedian(self.x, axis=0))
++        self.scale = np.nan_to_num(np.nanstd(self.x, axis=0), nan=1.0)
++        self.scale = np.where(self.scale > 1e-8, self.scale, 1)
++        self.z = self.normalize(self.x)
++        self.bandwidth = max(float(np.median(pdist(self.z))), 1e-6)
++
++    def sample(self, x):
++        return x[self.rng.choice(len(x), min(len(x), self.limit), replace=False)]
++
++    def normalize(self, x):
++        return np.clip((np.where(np.isfinite(x), x, self.median)-self.median)/self.scale, -20, 20)
++
++    def compare(self, x):
++        cur = self.sample(x)
++        stats = []
++        for i, feature in enumerate(FEATURES):
++            a, b = self.x[:, i], cur[:, i]
++            af, bf = a[np.isfinite(a)], b[np.isfinite(b)]
++            stats.append({"feature": feature,
++                          "ks": float(ks_2samp(af, bf).statistic) if len(af) and len(bf) else None,
++                          "psi": psi_fixed(a, b),
++                          "missing_change": abs(float(np.mean(~np.isfinite(a))-np.mean(~np.isfinite(b))))})
++        z = self.normalize(cur)
++        def kernel(a, b):
++            return np.exp(-cdist(a, b, "sqeuclidean")/(2*self.bandwidth**2)).mean()
++        mmd = max(0.0, float(kernel(self.z, self.z)+kernel(z, z)-2*kernel(self.z, z)))
++        return stats, mmd
++
++
++def intervention(frame, scenario, seed):
++    """Controlled perturbations applied to actual records, not to reported statistics."""
++    out = frame.copy()
++    rng = np.random.default_rng(seed)
++    if scenario == "missingness":
++        mask = rng.random((len(out), 9)) < 0.35
++        for i, name in enumerate(FEATURES[:9]):
++            out.loc[mask[:, i], name] = np.nan
++    elif scenario == "covariate":
++        # Preserving labels does not guarantee harmlessness; assess actual metric.
++        out["TransactionAmt"] = out["TransactionAmt"]*2
++    elif scenario == "confident_wrong":
++        # Label relation changes, input distribution remains unchanged.
++        mask = rng.random(len(out)) < 0.3
++        out.loc[mask, TARGET] = 1-out.loc[mask, TARGET]
++    elif scenario != "natural":
++        raise ValueError("unknown scenario")
++    return out
++
++
++def protocol():
++    # Fixed defaults proposed for validation; do not claim guide pre-approval.
++    return {"version": "rc-v1-proposed", "metric_name": "accuracy", "delta": 0.04,
++            "consecutive": 2, "min_n": 100, "horizon_s": 2*WEEK, "late_horizon_s": WEEK,
++            "label_delay_s": WEEK, "equivalent_month_s": 30*86400,
++            "ks": 0.20, "psi": 0.25, "mmd": 0.10, "missing": 0.15,
++            "mean_score_delta": 0.08, "min_event_recall": 0.5, "max_false_alarms_month": 2.0,
++            "reference_sample_n": 256, "calibration": "platt", "threshold_grid": [0.1, 0.2, 0.3, 0.4, 0.5],
++            "label_schedule_simulated": True, "approved_by": None}
++
++
++def events_from_windows(rows, floor, cfg):
++    events, run = [], []
++    for row in rows:
++        if row["eligible"] and row["actual_metric"] < floor:
++            run.append(row)
++        else:
++            run = []
++        if len(run) == cfg["consecutive"]:
++            events.append({"event_id": f"event-{run[0]['window']}",
++                           "start_rel_s": run[0]["start_rel_s"],
++                           "label_mature_rel_s": row["end_rel_s"] + cfg["label_delay_s"],
++                           "status": "confirmed_offline"})
++    return events
++
++
++def score_policy(rows, events, policy, cfg):
++    # Continuous alert firing becomes a single episode; a gap closes/reopens it.
++    episodes, active = [], False
++    for row in rows:
++        fired = row["eligible"] and row["fired"][policy]
++        if fired and not active:
++            episodes.append({"episode_id": f"{policy}-{row['window']}",
++                             "alert_time_rel_s": row["end_rel_s"]})
++        active = fired
++    used, outcomes = set(), []
++    # True-before-late matching across all episodes, deterministic and independent per policy.
++    for category in ("true_alert", "late_detection"):
++        for ep in episodes:
++            if any(o["episode_id"] == ep["episode_id"] for o in outcomes):
++                continue
++            t = ep["alert_time_rel_s"]
++            for e in events:
++                s = e["start_rel_s"]
++                ok = s-cfg["horizon_s"] <= t < s if category == "true_alert" else s <= t <= s+cfg["late_horizon_s"]
++                if e["event_id"] not in used and ok:
++                    used.add(e["event_id"])
++                    outcomes.append({**ep, "event_id": e["event_id"], "outcome": category,
++                                     "lead_time_s": s-t if category == "true_alert" else None,
++                                     "latency_s": t-s if category == "late_detection" else None,
++                                     "lead_to_maturity_s": e["label_mature_rel_s"]-t})
++                    break
++    done = {o["episode_id"] for o in outcomes}
++    # Post-replay labels are all matured by explicit observation cutoff. No pending events in this offline run.
++    outcomes += [{**ep, "event_id": None, "outcome": "false_alarm"} for ep in episodes if ep["episode_id"] not in done]
++    tp = sum(o["outcome"] == "true_alert" for o in outcomes)
++    late = sum(o["outcome"] == "late_detection" for o in outcomes)
++    fp = sum(o["outcome"] == "false_alarm" for o in outcomes)
++    duration = sum(r["end_rel_s"]-r["start_rel_s"] for r in rows if r["eligible"])
++    recall = tp/len(events) if events else None
++    fa_month = fp*cfg["equivalent_month_s"]/duration if duration else None
++    return {"episodes": len(episodes), "events": len(events), "true_alerts": tp, "false_alarms": fp,
++            "late": late, "missed_events": len(events)-tp-late, "pending": 0,
++            "precision": tp/len(episodes) if episodes else None,
++            "recall": recall,
++            "false_alarms_per_month": fa_month,
++            "meets_proposed_constraints": bool(episodes and recall is not None and fa_month is not None and recall>=cfg["min_event_recall"] and fa_month<=cfg["max_false_alarms_month"]) ,
++            "monitored_duration_s": duration, "outcomes": outcomes}
++
++
++def run(parts, mode, seed, cfg, model_dir=None, manifest_hash=None):
++    for name, purpose in (("train", "fit"), ("calibration", "calibrate"), ("validation", "evaluate")):
++        assert_allowed(name, purpose)
++    if set(parts) != {"train", "calibration", "validation"}:
++        raise ValueError("unexpected partitions")
++    train, cal, val = (parts[k] for k in ("train", "calibration", "validation"))
++    model = make_model(mode, seed)
++    started = time.perf_counter()
++    model.fit(train[list(FEATURES)], train[TARGET])
++    train_s = time.perf_counter()-started
++    cal_p = model.predict_proba(cal[list(FEATURES)])[:, 1]
++    calibrators, calibration = fit_calibration(cal_p, cal[TARGET].to_numpy())
++    windows = window_frames(val)
++    if len(windows) < 3:
++        raise ValueError("need at least 3 chronological validation windows")
++    # First window used for threshold selection; disjoint subsequent windows assess policies.
++    tune = windows[0][1]
++    selected = calibrators[cfg["calibration"]]
++    tune_p = selected(model.predict_proba(tune[list(FEATURES)])[:, 1])
++    assert_allowed("validation", "threshold")
++    threshold = max(cfg["threshold_grid"], key=lambda x: f1_score(tune[TARGET], tune_p >= x, zero_division=0))
++    floor = metric(tune[TARGET].to_numpy(), tune_p, threshold)[cfg["metric_name"]]-cfg["delta"]
++    assess = pd.concat([g for _, g in windows[1:]])
++    start = time.perf_counter()
++    raw = model.predict_proba(assess[list(FEATURES)])[:, 1]
++    inference_ms = 1000*(time.perf_counter()-start)/len(assess)
++    compare = {k: metric(assess[TARGET].to_numpy(), fn(raw), threshold) for k, fn in calibrators.items()}
++    prior = float(train[TARGET].mean())
++    compare["train_prior"] = metric(assess[TARGET].to_numpy(), np.full(len(assess), prior), threshold)
++    score_ref = float(selected(model.predict_proba(train[list(FEATURES)])[:, 1]).mean())
++    scenarios = {}
++    for scenario in ("natural", "covariate", "missingness", "confident_wrong"):
++        ref = Reference(train[list(FEATURES)].to_numpy(), seed, cfg["reference_sample_n"])
++        rows = []
++        for w, g in windows[1:]:
++            g = intervention(g, scenario, seed+w)
++            p = selected(model.predict_proba(g[list(FEATURES)])[:, 1])
++            stat, mmd = ref.compare(g[list(FEATURES)].to_numpy())
++            statistical = any((s["ks"] or 0)>cfg["ks"] or (s["psi"] or 0)>cfg["psi"] or s["missing_change"]>cfg["missing"] for s in stat) or mmd>cfg["mmd"]
++            estimate = cbpe(p, threshold)
++            actual = metric(g[TARGET].to_numpy(), p, threshold)
++            performance = estimate["estimated_accuracy"] < floor
++            rows.append({"window": w, "start_rel_s": int(g.TransactionDT.min()),
++                         "end_rel_s": int(g.TransactionDT.max())+1, "eligible": len(g)>=cfg["min_n"],
++                         "actual_metric": actual["accuracy"], "metrics": actual,
++                         "estimated_metric": estimate["estimated_accuracy"],
++                         "ci_sampling_only": estimate["estimated_accuracy_ci95"],
++                         "mean_prob": float(p.mean()), "features": stat, "mmd": mmd,
++                         "fired": {"threshold": abs(float(p.mean())-score_ref)>cfg["mean_score_delta"],
++                                   "statistical": statistical, "performance": performance,
++                                   "combined": statistical and performance}})
++        events = events_from_windows(rows, floor, cfg)
++        eligible = [r for r in rows if r["eligible"]]
++        errors = [r["estimated_metric"]-r["actual_metric"] for r in eligible]
++        firing = np.array([float(r["fired"]["statistical"]) for r in eligible])
++        falls = np.array([float(r["actual_metric"] < floor) for r in eligible])
++        correlation = float(np.corrcoef(firing, falls)[0, 1]) if len(eligible)>1 and np.std(firing)>0 and np.std(falls)>0 else None
++        scenarios[scenario] = {"scope": ("natural_replay" if mode == "real" else "synthetic_natural") if scenario == "natural" else "controlled_simulation",
++                               "statistical_firing_vs_accuracy_fall_correlation": correlation,
++                               "windows": rows, "events": events, "observation_cutoff_rel_s": rows[-1]["end_rel_s"]+cfg["label_delay_s"],
++                               "estimate_mae": float(np.mean(np.abs(errors))) if errors else None,
++                               "estimate_bias": float(np.mean(errors)) if errors else None,
++                               "ci_coverage": float(np.mean([r["ci_sampling_only"][0]<=r["actual_metric"]<=r["ci_sampling_only"][1] for r in eligible])) if eligible else None,
++                               "policies": {p: score_policy(rows, events, p, cfg) for p in POLICIES}}
++    if model_dir is not None:
++        directory = Path(model_dir)
++        directory.mkdir(parents=True, exist_ok=False)
++        model.booster_.save_model(str(directory / "model.txt"))
++        metadata = {"schema_version": "ieee-cis-38-v1", "scope": "real_validation" if mode == "real" else "synthetic_smoke", "features": list(FEATURES), "model_hash": file_hash(directory / "model.txt"), "calibration_method": cfg["calibration"], "calibration": calibration.get(cfg["calibration"]), "threshold": threshold, "seed": seed, "manifest_hash": manifest_hash, "config_hash": digest(cfg), "source_sha256": file_hash(__file__)}
++        (directory / "metadata.json").write_text(json.dumps(metadata, indent=2, allow_nan=False))
++    return {"seed": seed, "training_runtime_s": train_s, "inference_ms_per_row": inference_ms,
++            "feature_names": list(FEATURES), "threshold": threshold, "degradation_floor": floor,
++            "tuning_window": windows[0][0], "comparison": compare, "scenarios": scenarios}
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--mode", choices=("synthetic", "real"), required=True)
++    parser.add_argument("--csv", default="data/raw/train_transaction.csv")
++    parser.add_argument("--manifest", default="data/split_manifest.json")
++    parser.add_argument("--output", required=True, help="new immutable JSON file")
++    parser.add_argument("--model-dir", help="optional new local private directory for first-seed native model + calibration")
++    parser.add_argument("--config", default="configs/release.yaml", help="JSON-compatible YAML protocol")
++    parser.add_argument("--seeds", nargs="+", type=int, default=[42, 43, 44])
++    args = parser.parse_args(argv)
++    cfg = json.loads(Path(args.config).read_text())
++    if set(cfg) != set(protocol()) or cfg["metric_name"] != "accuracy" or cfg["consecutive"] < 1:
++        raise ValueError("unsupported protocol configuration")
++    if len(set(args.seeds)) != len(args.seeds) or len(args.seeds) < 3:
++        parser.error("at least three distinct seeds required")
++    path = Path(args.output)
++    if path.exists():
++        raise FileExistsError("refusing to overwrite an experiment record")
++    if args.mode == "real":
++        parts, manifest = load_real(args.csv, args.manifest)
++    else:
++        manifest = None
++    started = time.perf_counter()
++    if args.model_dir and Path(args.model_dir).exists():
++        raise FileExistsError("refusing to overwrite a model directory")
++    runs = [run(parts if manifest else synthetic_parts(seed), args.mode, seed, cfg, args.model_dir if i == 0 else None, manifest["config_hash_v2"] if manifest else None) for i, seed in enumerate(args.seeds)]
++    from importlib.metadata import version
++    libs = {k: version(k) for k in ("numpy", "pandas", "scipy", "scikit-learn")}
++    libs["lightgbm"] = version("lightgbm")
++    summary = {}
++    for variant in runs[0]["comparison"]:
++        summary[variant] = {}
++        for name in ("auprc", "auroc", "brier", "ece", "f1"):
++            values = [r["comparison"][variant][name] for r in runs if r["comparison"][variant][name] is not None]
++            summary[variant][name] = {"mean": float(np.mean(values)), "std_sample": float(np.std(values, ddof=1)) if len(values)>1 else None, "n": len(values)} if values else None
++    record = {"schema_version": "rc-1", "scope": "real_validation" if manifest else "synthetic_smoke",
++              "final_test_sealed": True, "model": "lightgbm", "model_parameters": {"n_estimators": 300 if manifest else 40, "learning_rate": 0.05, "num_leaves": 31, "class_weight": "balanced", "n_jobs": 2}, "fit_partitions": {"model": "train", "calibration": "calibration", "threshold": "first_validation_window"},
++              "created_at_utc": datetime.now(UTC).isoformat(), "protocol": cfg, "config_hash": digest(cfg),
++              "source_sha256": file_hash(__file__), "manifest_hash": manifest["config_hash_v2"] if manifest else None,
++              "dataset_sha256": manifest["dataset_sha256"]["train_transaction"] if manifest else None,
++              "library_versions": libs, "python": platform.python_version(), "runs": runs, "model_summary": summary,
++              "runtime_s": time.perf_counter()-started}
++    import resource
++    record["peak_rss_mb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2 if platform.system() == "Darwin" else 1024)
++    path.parent.mkdir(parents=True, exist_ok=True)
++    with path.open("x") as f:
++        json.dump(record, f, indent=2, allow_nan=False)
++    print(f"wrote {record['scope']} aggregate: {path}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/driftguard/pipeline/replay.py b/src/driftguard/pipeline/replay.py
+index 8324487..de4331e 100644
+--- a/src/driftguard/pipeline/replay.py
++++ b/src/driftguard/pipeline/replay.py
+@@ -1,32 +1,5 @@
+-"""Chronological replay: actual model, KS/PSI/CBPE from real validation windows + simulated shifts."""
+-import json,numpy as np,pandas as pd,sys
+-sys.path.insert(0,'src')
+-from lightgbm import LGBMClassifier
+-from scipy.stats import ks_2samp
+-from sklearn.metrics import average_precision_score
+-from driftguard.data.split import boundaries,assign
+-def psi(a,b,bins=10):
+- qs=np.quantile(a,np.linspace(0,1,bins+1)); qs[0]-=1e-9; qs[-1]+=1e-9
+- pa=np.histogram(a,qs)[0]/len(a)+1e-6; pb=np.histogram(b,qs)[0]/len(b)+1e-6
+- return float(np.sum((pb-pa)*np.log(pb/pa)))
+-def main():
+- cols=lambda c:c in("isFraud","TransactionDT") or c.startswith(("TransactionAmt","addr","dist","C","D")) or c in("card1","card2","card3","card5")
+- df=pd.read_csv("data/raw/train_transaction.csv",usecols=cols,dtype=np.float32)
+- num=[c for c in df.columns if c not in("isFraud","TransactionDT")]
+- b=boundaries(df.TransactionDT.tolist()); part=df.TransactionDT.map(lambda t:assign(t,b))
+- tr,va=df[part=="train"],df[part=="validation"].copy()
+- m=LGBMClassifier(n_estimators=300,learning_rate=0.05,num_leaves=31,class_weight="balanced",random_state=42,verbose=-1,n_jobs=2)
+- m.fit(tr[num],tr.isFraud)
+- ref=tr["TransactionAmt"].dropna().values
+- va["w"]=(va.TransactionDT//(7*86400)).astype(int)
+- rows=[]
+- for w,g in va.groupby("w"):
+-  p=m.predict_proba(g[num])[:,1]
+-  rows.append({"window":int(w),"n":len(g),"prev":round(float(g.isFraud.mean()),4),
+-   "auprc":round(float(average_precision_score(g.isFraud,p)),4),
+-   "ks_amt":round(float(ks_2samp(ref,g.TransactionAmt.dropna()).statistic),4),
+-   "psi_amt":round(psi(ref,g.TransactionAmt.dropna().values),4),
+-   "mean_prob":round(float(p.mean()),4)})
+- print(rows)
+- json.dump(rows,open("experiments/replay_windows.json","w"),indent=1)
+-if __name__=="__main__": main()
++"""Compatibility entry point; delegates to the guarded immutable release runner."""
++from driftguard.pipeline.release import main
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/driftguard/serve/app.py b/src/driftguard/serve/app.py
+index 0241af4..ba9f1ac 100644
+--- a/src/driftguard/serve/app.py
++++ b/src/driftguard/serve/app.py
+@@ -7,6 +7,7 @@ import os
+ import sqlite3
+ import threading
+ from contextlib import asynccontextmanager
++from pathlib import Path
+ 
+ from fastapi import FastAPI, HTTPException
+ from pydantic import BaseModel
+@@ -18,7 +19,7 @@ class PredictionIn(BaseModel):
+     entity_id: str
+     event_time_rel_s: float
+     feature_schema_version: str = "synthetic-v1"
+-    features: dict[str, float]
++    features: dict[str, float | None]
+ 
+ 
+ def _payload_hash(body: PredictionIn) -> str:
+@@ -32,6 +33,19 @@ def _error(status: int, code: str, message: str) -> HTTPException:
+ 
+ def create_app(db_path=None):
+     path = db_path or os.environ.get("DRIFTGUARD_DB", "driftguard.db")
++    model_info = None
++    model = None
++    model_dir = os.environ.get("DRIFTGUARD_MODEL_DIR")
++    if model_dir:
++        # Load only a trusted, locally generated native LightGBM model; no pickle loading.
++        from lightgbm import Booster
++
++        from driftguard.pipeline.release import FEATURES, file_hash
++        directory = Path(model_dir)
++        model_info = json.loads((directory / "metadata.json").read_text())
++        if model_info["features"] != list(FEATURES) or file_hash(directory / "model.txt") != model_info["model_hash"]:
++            raise ValueError("model schema or hash mismatch")
++        model = Booster(model_file=str(directory / "model.txt"))
+     db = sqlite3.connect(path, check_same_thread=False)
+     lock = threading.Lock()
+     db.execute(
+@@ -68,7 +82,7 @@ def create_app(db_path=None):
+                 db.execute("SELECT 1")
+         except sqlite3.Error:
+             raise _error(503, "not_ready", "db unavailable") from None
+-        return {"status": "ready", "synthetic_fixture": True, "db": "ok"}
++        return {"status": "ready", "synthetic_fixture": model_info is None or model_info["scope"] != "real_validation", "db": "ok"}
+ 
+     @app.post("/v1/predictions")
+     def predict(body: PredictionIn):
+@@ -89,18 +103,41 @@ def create_app(db_path=None):
+                 if prev["entity_id"] != body.entity_id:
+                     raise _error(409, "idempotency_conflict", "request_id reused")
+                 return prev
+-            if "x1" not in body.features or not math.isfinite(body.features["x1"]):
+-                raise _error(422, "invalid_features", "missing/invalid x1")
+-            proba = 1 / (1 + math.exp(-body.features["x1"]))
++            if model is not None:
++                import numpy as np
++                import pandas as pd
++                if body.feature_schema_version != model_info["schema_version"] or set(body.features) != set(model_info["features"]):
++                    raise _error(422, "invalid_features", "exact configured feature schema required")
++                if any(v is not None and not math.isfinite(v) for v in body.features.values()):
++                    raise _error(422, "invalid_features", "non-finite numeric features")
++                x = pd.DataFrame([{k: body.features[k] if body.features[k] is not None else np.nan for k in model_info["features"]}])
++                raw = float(model.predict(x)[0])
++                method, cal = model_info["calibration_method"], model_info["calibration"]
++                if method == "platt":
++                    p = min(max(raw, 1e-6), 1-1e-6)
++                    z = max(-700, min(700, cal["coef"] * math.log(p/(1-p)) + cal["intercept"]))
++                    proba = 1/(1+math.exp(-z))
++                elif method == "isotonic":
++                    proba = float(np.interp(raw, cal["x"], cal["y"]))
++                else:
++                    proba = raw
++                cutoff, model_version = model_info["threshold"], model_info["model_hash"][:16]
++                synthetic = model_info["scope"] != "real_validation"
++            else:
++                x1 = body.features.get("x1")
++                if x1 is None or not math.isfinite(x1):
++                    raise _error(422, "invalid_features", "missing/invalid x1")
++                proba = 1 / (1 + math.exp(-max(-700, min(700, x1))))
++                cutoff, model_version, synthetic = 0.5, "synthetic-baseline-v0", True
+             out = {
+                 "schema_version": "0.3.1",
+                 "request_id": body.request_id,
+                 "entity_id": body.entity_id,
+-                "model_version": "synthetic-baseline-v0",
++                "model_version": model_version,
+                 "proba_positive": proba,
+-                "predicted_label": int(proba >= 0.5),
+-                "synthetic": True,
+-                "threshold": 0.5,
++                "predicted_label": int(proba >= cutoff),
++                "synthetic": synthetic,
++                "threshold": cutoff,
+                 "warnings": [],
+             }
+             db.execute(
+@@ -116,7 +153,7 @@ def create_app(db_path=None):
+             if app.state.db_closed:
+                 raise _error(503, "not_ready", "db closed")
+             rows = db.execute(
+-                "SELECT proba_positive FROM predictions ORDER BY request_id"
++                "SELECT proba_positive, payload FROM predictions ORDER BY request_id"
+             ).fetchall()
+         n = len(rows)
+         avg = sum(r[0] for r in rows) / n if n else None
+@@ -125,9 +162,41 @@ def create_app(db_path=None):
+             "avg_proba_positive": avg,
+             "output_threshold": threshold,
+             "alert": bool(avg is not None and avg > threshold),
+-            "synthetic": True,
++            "synthetic": all(json.loads(r[1]).get("synthetic", True) for r in rows),
+         }
+ 
++    @app.get("/v1/experiments/summary")
++    def experiments():
++        # Fixed allow-list: only committed aggregates, no arbitrary filesystem path parameter.
++        root = Path(__file__).resolve().parents[3] / "experiments"
++        entries = {
++            "baseline": ("baseline.json", "reported_real_validation"),
++            "advanced": ("advanced.json", "reported_real_validation"),
++            "expanded": ("expanded.json", "reported_real_validation"),
++            "calibration_replay": ("calibration_replay.json", "reported_real_validation"),
++            "replay_windows": ("replay_windows.json", "reported_real_validation"),
++            "policy_comparison": ("policy_comparison.json", "illustrative_simulated_scenarios"),
++        }
++        result = {}
++        for key, (filename, scope) in entries.items():
++            try:
++                result[key] = {"scope": scope, "records": json.loads((root / filename).read_text())}
++            except (OSError, ValueError):
++                result[key] = {"scope": scope, "records": None}
++        generated_path = Path(os.environ.get("DRIFTGUARD_AGGREGATE_FILE", str(root / "generated" / "release.json")))
++        try:
++            if generated_path.stat().st_size > 20*1024*1024:
++                raise ValueError("aggregate too large")
++            data = json.loads(generated_path.read_text())
++            if data.get("schema_version") != "rc-1" or data.get("final_test_sealed") is not True or data.get("scope") not in {"real_validation", "synthetic_smoke"}:
++                raise ValueError("unrecognized aggregate")
++            # Do not expose a file of arbitrary shape or raw rows in this route.
++            result["generated"] = {"scope": data["scope"], "records": {
++                k: data[k] for k in ("schema_version", "scope", "created_at_utc", "config_hash", "manifest_hash", "model_summary", "runs")}}
++        except (OSError, ValueError, KeyError, TypeError, AttributeError):
++            result["generated"] = {"scope": "unavailable", "records": None}
++        return {"final_test_sealed": True, "artifacts": result}
++
+     return app
+ 
+ 
+diff --git a/tests/test_release.py b/tests/test_release.py
+new file mode 100644
+index 0000000..4262d3b
+--- /dev/null
++++ b/tests/test_release.py
+@@ -0,0 +1,126 @@
++import importlib
++import json
++from pathlib import Path
++
++import numpy as np
++import pandas as pd
++import pytest
++from fastapi.testclient import TestClient
++
++from driftguard.data.split import manifest
++from driftguard.pipeline.release import (
++    FEATURES,
++    file_hash,
++    load_real,
++    main,
++    psi_fixed,
++    score_policy,
++)
++from driftguard.serve.app import create_app
++
++
++def fixture_files(tmp_path):
++    times = list(range(100))
++    ids = list(range(200, 300))
++    records = pd.DataFrame({"TransactionID": ids, "TransactionDT": times, "isFraud": [i % 2 for i in times]}, dtype=object)
++    for feature in FEATURES:
++        records[feature] = pd.Series([0.5]*len(records), dtype=object)
++    # A target-aware full parse would fail. The sealed portion must be skipped entirely.
++    records.loc[85:, "isFraud"] = "sealed"
++    records.loc[85:, "TransactionAmt"] = "sealed"
++    csv_path = tmp_path / "source.csv"
++    records.to_csv(csv_path, index=False)
++    m = manifest(times, ids, {"train_transaction": file_hash(csv_path)}, "2026-12-26")
++    mf = tmp_path / "manifest.json"
++    mf.write_text(json.dumps(m))
++    return csv_path, mf
++
++
++def test_frozen_loader_does_not_parse_sealed_rows(tmp_path):
++    csv, mf = fixture_files(tmp_path)
++    parts, _ = load_real(csv, mf)
++    assert set(parts) == {"train", "calibration", "validation"}
++    assert sum(map(len, parts.values())) == 85
++    assert len(FEATURES) == 38
++    assert parts["validation"].TransactionDT.max() == 84
++
++
++def test_frozen_loader_rejects_hash_and_manifest_tampering(tmp_path):
++    csv, mf = fixture_files(tmp_path)
++    m = json.loads(mf.read_text())
++    m["boundaries_rel_s"]["train"] += 1
++    mf.write_text(json.dumps(m))
++    with pytest.raises(ValueError, match="manifest hash mismatch"):
++        load_real(csv, mf)
++    with csv.open("a") as f:
++        f.write("tampering\n")
++    with pytest.raises(ValueError, match="SHA256 mismatch"):
++        load_real(csv, mf)
++
++
++def test_import_safe_legacy_entrypoints(tmp_path, monkeypatch):
++    monkeypatch.chdir(tmp_path)
++    for name in ("advanced", "real", "replay"):
++        importlib.import_module(f"driftguard.pipeline.{name}")
++    assert not list(tmp_path.iterdir())
++
++
++def test_psi_counts_outside_reference_range():
++    assert psi_fixed(np.arange(100), np.arange(100)+1000) > 1
++    assert psi_fixed(np.ones(10), np.ones(10)) == 0
++
++
++def test_policy_denominators_and_true_before_late():
++    cfg = {"horizon_s": 5, "late_horizon_s": 5, "equivalent_month_s": 30, "min_event_recall": 0.5, "max_false_alarms_month": 2.0}
++    rows = [{"window": 1, "start_rel_s": 1, "end_rel_s": 4, "eligible": True, "fired": {"combined": True}},
++            {"window": 2, "start_rel_s": 4, "end_rel_s": 8, "eligible": True, "fired": {"combined": True}}]
++    events = [{"event_id": "one", "start_rel_s": 5, "label_mature_rel_s": 10}]
++    scored = score_policy(rows, events, "combined", cfg)
++    assert scored["episodes"] == 1 and scored["precision"] == scored["recall"] == 1
++    no_event = score_policy(rows, [], "combined", cfg)
++    assert no_event["recall"] is None and no_event["false_alarms"] == 1
++    rows[0]["fired"]["combined"] = rows[1]["fired"]["combined"] = False
++    assert score_policy(rows, events, "combined", cfg)["precision"] is None
++
++
++def test_release_synthetic_and_api(tmp_path, monkeypatch):
++    output = tmp_path / "generated.json"
++    model_dir = tmp_path / "model"
++    main(["--mode", "synthetic", "--output", str(output), "--model-dir", str(model_dir)])
++    data = json.loads(output.read_text())
++    assert data["scope"] == "synthetic_smoke" and data["final_test_sealed"]
++    assert len(data["runs"]) == 3
++    assert len(data["runs"][0]["scenarios"]) == 4
++    assert data["runs"][0]["scenarios"]["confident_wrong"]["scope"] == "controlled_simulation"
++    with pytest.raises(FileExistsError):
++        main(["--mode", "synthetic", "--output", str(output)])
++    monkeypatch.setenv("DRIFTGUARD_AGGREGATE_FILE", str(output))
++    with TestClient(create_app(str(tmp_path / "api.db"))) as client:
++        response = client.get("/v1/experiments/summary")
++        assert response.status_code == 200
++        artifacts = response.json()["artifacts"]
++        assert artifacts["generated"]["scope"] == "synthetic_smoke"
++        assert artifacts["policy_comparison"]["scope"] == "illustrative_simulated_scenarios"
++        assert len(artifacts["replay_windows"]["records"]) == 5
++        # Streamlit executes against the actual local API response, not invented values.
++        from io import BytesIO
++        from unittest.mock import patch
++
++        from streamlit.testing.v1 import AppTest
++
++        def route(url, **kwargs):
++            path = url.split(":8000", 1)[-1]
++            return BytesIO(client.get(path).content)
++        with patch("urllib.request.urlopen", side_effect=route):
++            dashboard = AppTest.from_file(str(Path("dashboard/app.py").resolve())).run(timeout=30)
++        assert not dashboard.exception
++    monkeypatch.setenv("DRIFTGUARD_MODEL_DIR", str(model_dir))
++    with TestClient(create_app(str(tmp_path / "trained.db"))) as client:
++        body = {"request_id": "generated-01", "entity_id": "fixture", "event_time_rel_s": 10,
++                "feature_schema_version": "ieee-cis-38-v1", "features": {x: 0.0 for x in FEATURES}}
++        prediction = client.post("/v1/predictions", json=body)
++        assert prediction.status_code == 200
++        assert prediction.json()["synthetic"] is True and prediction.json()["model_version"] != "synthetic-baseline-v0"
++        body["features"].pop(FEATURES[0])
++        body["request_id"] = "bad-schema"
++        assert client.post("/v1/predictions", json=body).status_code == 422
