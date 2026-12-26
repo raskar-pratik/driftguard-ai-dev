@@ -1,0 +1,38 @@
+name: integrate final verification
+on:
+  push:
+    branches: [release/guarded-integration]
+    paths: [.github/workflows/integrate-final-verification.yml]
+permissions:
+  contents: read
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify staged patch and exact target
+        run: |
+          set -euo pipefail
+          cp DriftGuard_final_verification.patch /tmp/final-verification.patch
+          echo '1d4b65b390e256194731aea6e11e03d0b0111c2b13879fa10cc9c93d871d611e  /tmp/final-verification.patch' | sha256sum -c -
+          git fetch origin release/verified-integration
+          test "$(git rev-parse origin/release/verified-integration)" = 11aeeecb60865e63dbb75ff788dca070c709b7e9
+          git switch -c final-verified origin/release/verified-integration
+          git apply --check --exclude=.github/workflows/release-evidence.yml /tmp/final-verification.patch
+          git apply --index --exclude=.github/workflows/release-evidence.yml /tmp/final-verification.patch
+      - run: pip install -r requirements.lock.txt
+      - run: ruff check src tests dashboard scripts
+      - run: python -m pytest -q
+      - name: Commit tested changes
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'feat: gate final evaluation and verify loopback HTTP security'
+          git push origin HEAD:release/verified-integration
