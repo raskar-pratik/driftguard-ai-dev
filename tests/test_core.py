@@ -27,13 +27,17 @@ def test_matching_and_duration():
     out,missed=match_episodes(eps,evs,50,50)
     assert out[0]["outcome"]=="true_alert" and out[0]["lead_time_s"]==10 and missed==[]
     assert monitored_duration_s([{"start_rel_s":0,"end_rel_s":100},{"start_rel_s":50,"end_rel_s":120}])==120
-def test_api_idempotent():
+def test_api_idempotent(tmp_path):
     from fastapi.testclient import TestClient
 
-    from driftguard.serve.app import app
-    c=TestClient(app); body={"request_id":"r1","entity_id":"syn-1","event_time_rel_s":0,"features":{"x1":0.5}}
+    from driftguard.serve.app import create_app
+    c=TestClient(create_app(str(tmp_path/"api.db"))); body={"request_id":"r1","entity_id":"syn-1","event_time_rel_s":0,"features":{"x1":0.5}}
     a=c.post("/v1/predictions",json=body); b=c.post("/v1/predictions",json=body)
     assert a.status_code==200 and a.json()==b.json() and c.get("/health").json()["status"]=="ok"
+    changed={**body,"features":{"x1":0.6}}
+    conflict=c.post("/v1/predictions",json=changed)
+    assert conflict.status_code==409
+    assert conflict.json()["detail"]["error"]["code"]=="idempotency_conflict"
 
 def test_auprc_constant_is_prevalence():
     assert abs(auprc([1,0,1,0],[0.5]*4)-0.5)<1e-9
@@ -74,19 +78,17 @@ def test_pending_episode_not_false_alarm():
         [{"event_id":"v2","start_rel_s":200.0,"labels_mature":False}],50,100)
     assert out[0]["outcome"]=="pending_labels"
 
-def test_sprint2_e2e_replay():
-    import os
-    os.environ["DRIFTGUARD_DB"]=":memory:"
+def test_sprint2_e2e_replay(tmp_path):
     from fastapi.testclient import TestClient
 
     from driftguard.data.core import synthetic_fixture
-    from driftguard.serve.app import app
-    c=TestClient(app)
+    from driftguard.serve.app import create_app
+    c=TestClient(create_app(str(tmp_path/"e2e.db")))
     for i,r in enumerate(synthetic_fixture(20,seed=7,shift=2.0)):
         resp=c.post("/v1/predictions",json={"request_id":f"e2e-{i}","entity_id":r["entity_id"],"event_time_rel_s":r["event_time_rel_s"],"features":r["features"]})
         assert resp.status_code==200 and resp.json()["synthetic"] is True
     s=c.get("/v1/monitoring/summary").json()
-    assert s["n_predictions"]>=20 and s["alert"] is True
+    assert s["n_predictions"]==20 and s["alert"] is True
     assert c.get("/ready").json()["db"]=="ok"
 
 def test_precision_excludes_pending():
@@ -131,3 +133,64 @@ def test_freed_match():
     out,_missed,_pend=match_episodes_v2(eps,evs,20,20)
     # a claims pending (freed m), b re-offered m as late
     b=next(o for o in out if o["policy_episode_id"]=="b"); assert b["outcome"]=="late_detection" and b["matched_event_id"]=="m"
+
+def test_sqlite_lifecycle_closes_on_shutdown(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from driftguard.serve.app import create_app
+    app=create_app(str(tmp_path/"life.db"))
+    with TestClient(app) as c:
+        assert c.get("/ready").json()["db"]=="ok"
+    assert app.state.db_closed is True
+
+def test_legacy_db_migrates_request_hash(tmp_path):
+    import json
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from driftguard.serve.app import create_app
+    db_path=str(tmp_path/"legacy.db")
+    legacy=sqlite3.connect(db_path)
+    legacy.execute("CREATE TABLE predictions(request_id TEXT PRIMARY KEY,entity_id TEXT,proba_positive REAL,payload TEXT)")
+    legacy.execute("INSERT INTO predictions VALUES (?,?,?,?)",
+        ("old-1","e1",0.5,json.dumps({"request_id":"old-1","entity_id":"e1"})))
+    legacy.commit(); legacy.close()
+    c=TestClient(create_app(db_path))
+    body={"request_id":"new-1","entity_id":"e1","event_time_rel_s":0,"features":{"x1":0.0}}
+    assert c.post("/v1/predictions",json=body).status_code==200
+    assert c.get("/v1/monitoring/summary").json()["n_predictions"]==2
+
+def test_detector_input_guards():
+    import pytest
+
+    from driftguard.monitoring.detectors import cbpe, ks, mmd, psi
+    for fn in (ks, psi, mmd):
+        with pytest.raises(ValueError):
+            fn([], [1.0])
+        with pytest.raises(ValueError):
+            fn([1.0, float("nan")], [1.0])
+        with pytest.raises(ValueError):
+            fn([[1.0, 2.0]], [1.0])
+    with pytest.raises(ValueError):
+        psi([1.0, 2.0], [1.0], bins=1)
+    with pytest.raises(ValueError):
+        mmd([1.0], [2.0], bandwidth=0)
+    with pytest.raises(ValueError):
+        cbpe([0.5, 1.2])
+    with pytest.raises(ValueError):
+        cbpe([])
+    # Constant reference: PSI must not crash on duplicate quantile edges.
+    assert psi([1.0] * 50, [1.0] * 50)["statistic"] < 1e-9
+    assert psi([1.0] * 50, [2.0] * 50)["fired"]
+
+def test_cbpe_ci95_hand_checked():
+    import math
+
+    from driftguard.monitoring.detectors import cbpe
+    out = cbpe([0.9, 0.1])  # q=[0.9,0.9], var=(0.09+0.09)/4, se=sqrt(.045)
+    half = 1.96 * math.sqrt(0.045)
+    assert abs(out["estimated_accuracy"] - 0.9) < 1e-9
+    assert abs(out["estimated_accuracy_ci95"][0] - (0.9 - half)) < 1e-9
+    assert out["estimated_accuracy_ci95"][1] == 1.0  # clipped
+    assert out["n"] == 2
