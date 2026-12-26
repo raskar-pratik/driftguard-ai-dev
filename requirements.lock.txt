@@ -24,7 +24,7 @@ numpy==2.5.5
 opentelemetry-api==1.46.2
 packaging==26.4
 pandas==3.1.2
-pillow==13.1.0
+pillow==13.0.0
 pluggy==1.7.0
 protobuf==7.37.1
 pyarrow==26.0.1
@@ -52,4 +52,6 @@ uvicorn==0.58.0
 watchdog==7.1.1
 websockets==17.4
 lightgbm==4.7.0
+
+
 
