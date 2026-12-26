@@ -1,0 +1,364 @@
+--- a/scripts/verify_real_dashboard.py
++++ b/scripts/verify_real_dashboard.py
+@@ -11,9 +11,11 @@
+ from pathlib import Path
+ from unittest.mock import patch
+ 
++import pandas as pd
+ from fastapi.testclient import TestClient
+ from streamlit.testing.v1 import AppTest
+ 
++from driftguard.pipeline import release as r
+ from driftguard.serve.app import create_app
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+@@ -23,26 +25,80 @@
+     return hashlib.sha256(path.read_bytes()).hexdigest()
+ 
+ 
+-def verify(aggregate, allow_synthetic=False):
+-    aggregate = aggregate.resolve()
++SCENARIOS = {"natural", "covariate", "missingness", "confident_wrong"}
++POLICY_FIELDS = {"episodes", "events", "true_alerts", "false_alarms", "late",
++                 "missed_events", "pending", "precision", "recall",
++                 "false_alarms_per_month", "meets_proposed_constraints",
++                 "monitored_duration_s"}
++
++
++def read_record(aggregate, allow_synthetic=False, config_path=None, manifest_path=None):
++    """Check the complete provenance before constructing the application."""
+     result = json.loads(aggregate.read_text())
+-    manifest = json.loads((ROOT / "data/split_manifest.json").read_text())
+-    runner = ROOT / "src/driftguard/pipeline/release.py"
++    manifest = json.loads((manifest_path or ROOT / "data/split_manifest.json").read_text())
++    cfg = json.loads((config_path or ROOT / "configs/release.yaml").read_text())
+     scope = result["scope"]
+-    if result["schema_version"] != "rc-1" or scope not in {"real_validation", "synthetic_smoke"} or not result["final_test_sealed"]:
++    if (result["schema_version"] != "rc-1" or scope not in {"real_validation", "synthetic_smoke"}
++            or result["final_test_sealed"] is not True):
+         raise ValueError("guarded pre-final output required")
+     if scope == "synthetic_smoke" and not allow_synthetic:
+         raise ValueError("real pre-final validation output required")
+-    if result["source_sha256"] != file_hash(runner):
++    if result["source_sha256"] != r.file_hash(r.__file__):
+         raise ValueError("runner provenance mismatch")
++    if result["protocol"] != cfg or result["config_hash"] != r.digest(cfg):
++        raise ValueError("protocol provenance mismatch")
+     if scope == "real_validation":
+-        if result["manifest_hash"] != manifest["config_hash_v2"] or result["dataset_sha256"] != manifest["dataset_sha256"]["train_transaction"]:
++        body = {k: v for k, v in manifest.items() if k not in {"config_hash", "config_hash_v2"}}
++        if (manifest.get("test_sealed_until") != "Week 11"
++                or manifest["config_hash"] != r.digest(body)
++                or manifest["config_hash_v2"] != manifest["config_hash"]
++                or result["manifest_hash"] != manifest["config_hash_v2"]
++                or result["dataset_sha256"] != manifest["dataset_sha256"]["train_transaction"]):
+             raise ValueError("manifest or data hash mismatch")
+     elif result["manifest_hash"] is not None or result["dataset_sha256"] is not None:
+         raise ValueError("synthetic output must not claim real data provenance")
+     seeds = [run["seed"] for run in result["runs"]]
+-    if len(set(seeds)) < 3 or len(set(seeds)) != len(seeds):
+-        raise ValueError("at least three distinct seeds required")
++    if len(seeds) < 3 or any(type(seed) is not int for seed in seeds) or len(set(seeds)) != len(seeds):
++        raise ValueError("at least three distinct integer seeds required")
++    for run in result["runs"]:
++        if run["feature_names"] != list(r.FEATURES) or set(run["scenarios"]) != SCENARIOS:
++            raise ValueError("missing scenario or frozen feature schema mismatch")
++        for scenario, evidence in run["scenarios"].items():
++            expected_scope = ("natural_replay" if scope == "real_validation" else "synthetic_natural") if scenario == "natural" else "controlled_simulation"
++            if evidence["scope"] != expected_scope or set(evidence["policies"]) != set(r.POLICIES):
++                raise ValueError("scenario scope or policy set mismatch")
++            for policy in r.POLICIES:
++                expected = r.score_policy(evidence["windows"], evidence["events"], policy, cfg)
++                if evidence["policies"][policy] != expected:
++                    raise ValueError("policy outcome/denominator consistency mismatch")
++    return result
++
++
++def assert_policy_table(tables, expected):
++    """Compare all rendered policy cells, including nulls and constraints, not just counts."""
++    for table in tables:
++        frame = table.value
++        if not hasattr(frame, "columns") or not ({"policy"} | POLICY_FIELDS) <= set(frame.columns):
++            continue
++        actual = frame.set_index("policy")
++        if not actual.index.is_unique or set(actual.index) != set(expected):
++            continue
++        expected_frame = pd.DataFrame.from_dict(
++            {p: {k: row[k] for k in POLICY_FIELDS} for p, row in expected.items()}, orient="index")
++        expected_frame.index.name = "policy"
++        pd.testing.assert_frame_equal(
++            actual.loc[expected_frame.index, expected_frame.columns], expected_frame,
++            check_dtype=False, check_exact=True,
++        )
++        return
++    raise AssertionError("complete rendered policy table missing")
++
++
++def verify(aggregate, allow_synthetic=False, config_path=None):
++    aggregate = aggregate.resolve()
++    result = read_record(aggregate, allow_synthetic, config_path)
++    scope = result["scope"]
++    seeds = [run["seed"] for run in result["runs"]]
+     report = {"scope": scope + "_dashboard_verification", "aggregate_sha256": file_hash(aggregate),
+               "source_sha256": result["source_sha256"], "manifest_hash": result["manifest_hash"],
+               "config_hash": result["config_hash"], "seeds": seeds, "final_test_sealed": True,
+@@ -57,7 +113,9 @@
+         response = client.get("/v1/experiments/summary", headers=headers)
+         response.raise_for_status()
+         actual = response.json()["artifacts"]["generated"]
+-        if actual["scope"] != scope or actual["records"]["runs"] != result["runs"]:
++        projection = {k: result[k] for k in ("schema_version", "scope", "created_at_utc",
++                                             "config_hash", "manifest_hash", "model_summary", "runs")}
++        if actual["scope"] != scope or actual["records"] != projection:
+             raise AssertionError("API does not return the exact guarded run")
+ 
+         def route(url, **_kwargs):
+@@ -79,23 +137,14 @@
+                     if dashboard.exception:
+                         raise AssertionError(f"dashboard failed for seed {run['seed']}, {scenario}")
+                     expected = evidence["policies"]
+-                    matched = False
+-                    for table in dashboard.dataframe:
+-                        frame = table.value
+-                        if not hasattr(frame, "columns") or not {"policy", "episodes", "events", "precision", "recall"} <= set(frame.columns):
+-                            continue
+-                        actual_rows = frame.set_index("policy")
+-                        if set(actual_rows.index) != set(expected):
+-                            continue
+-                        if all(int(actual_rows.loc[p, "episodes"]) == row["episodes"]
+-                               and int(actual_rows.loc[p, "events"]) == row["events"]
+-                               for p, row in expected.items()):
+-                            matched = True
+-                    if not matched:
+-                        raise AssertionError("rendered policy counts differ from aggregate")
++                    assert_policy_table(dashboard.dataframe, expected)
++                    captions = [c.value for c in dashboard.get("caption")]
++                    if not any(value.startswith(evidence["scope"] + " ·") for value in captions):
++                        raise AssertionError("rendered scenario scope label missing")
+                     report["verified_combinations"].append({"seed": run["seed"], "scenario": scenario,
+                                                            "scope": evidence["scope"], "policies": len(expected)})
+     report["panels"] = 7
++    report["policy_fields_verified"] = sorted(POLICY_FIELDS)
+     report["status"] = "pass"
+     return report
+ 
+@@ -104,11 +153,12 @@
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--aggregate", type=Path, required=True)
+     parser.add_argument("--output", type=Path, required=True)
++    parser.add_argument("--config", type=Path, default=ROOT / "configs/release.yaml")
+     parser.add_argument("--allow-synthetic-smoke", action="store_true", help="CI only; evidence stays synthetic")
+     args = parser.parse_args()
+     if args.output.exists():
+         raise FileExistsError("refusing to overwrite evidence")
+-    report = verify(args.aggregate, args.allow_synthetic_smoke)
++    report = verify(args.aggregate, args.allow_synthetic_smoke, args.config)
+     args.output.parent.mkdir(parents=True, exist_ok=True)
+     with args.output.open("x") as f:
+         json.dump(report, f, indent=2, allow_nan=False)
+--- a/docs/WEEK11_FINAL_GATE.md
++++ b/docs/WEEK11_FINAL_GATE.md
+@@ -14,10 +14,22 @@
+   private frozen model directories `models/local/week11/42`, `43`, `44`
+   have native LightGBM model.txt and metadata.json from matching source,
+   manifest, config and seed. The existing release CLI saves the first
+-  seed only; generate all three during authorized validation, not on test.
++  seed only. Reproduce every recorded seed privately (no test features or
++  labels) with the helper below. It requires exact recorded dependency
++  versions, refuses output outside Git-ignored models/local, and verifies
++  all scientific outputs against the prior validation record (excluding
++  runtime measurements only). Do not treat a partial directory as frozen;
++  only use a complete freeze receipt. The receipt does not confer approval.
+ - Freeze the exact evaluator and artifact SHA256 values. No early EDA,
+   threshold adjustment, model fitting, or calibration on final partition.
+ 
++Pre-final preparation, with the authorized private validation aggregate:
++
++```sh
++PYTHONPATH=src python scripts/freeze_week11_models.py \
++  --aggregate experiments/generated/release.json
++```
++
+ Private, genuine approval JSON keys (do not commit):
+ `academic_week=11`, `approved_by`, `approval_reference`, `approved_at`,
+ `week11_start`, `week11_end` (all ISO-8601 with timezone), `manifest_hash`,
+diff --git a/scripts/freeze_week11_models.py b/scripts/freeze_week11_models.py
+new file mode 100644
+index 0000000..c35c079
+--- /dev/null
++++ b/scripts/freeze_week11_models.py
+@@ -0,0 +1,76 @@
++"""Reproduce and freeze all validation seed artifacts; never evaluate the test."""
++from __future__ import annotations
++
++import argparse
++import json
++import platform
++from datetime import UTC, datetime
++from importlib.metadata import version
++from pathlib import Path
++
++from driftguard.pipeline import release as r
++from verify_real_dashboard import read_record
++
++ROOT = Path(__file__).resolve().parents[1]
++PRIVATE_ROOT = ROOT / "models/local"
++
++
++def stable(run):
++    """All scientific outputs, excluding only machine-dependent timing."""
++    return {k: v for k, v in run.items() if k not in {"training_runtime_s", "inference_ms_per_row"}}
++
++
++def freeze(aggregate, csv_path, manifest_path, config_path, output):
++    record = read_record(aggregate, False, config_path, manifest_path)
++    cfg = record["protocol"]
++    if (platform.python_version() != record["python"] or
++            any(version(name) != value for name, value in record["library_versions"].items())):
++        raise ValueError("reproduce the recorded Python and dependency versions first")
++    if record["fit_partitions"] != {
++        "model": "train", "calibration": "calibration", "threshold": "first_validation_window"
++    }:
++        raise ValueError("unexpected fitting scope")
++    output = output.resolve()
++    if not output.is_relative_to(PRIVATE_ROOT.resolve()) or output == PRIVATE_ROOT.resolve():
++        raise ValueError("freeze artifacts only below models/local (Git-ignored)")
++    if output.exists():
++        raise FileExistsError("refusing to overwrite or retry an existing freeze directory")
++    parts, manifest = r.load_real(csv_path, manifest_path)
++    if manifest["config_hash_v2"] != record["manifest_hash"]:
++        raise ValueError("frozen manifest changed")
++    output.mkdir(parents=True, exist_ok=False)
++    metadata_hashes = {}
++    for expected in record["runs"]:
++        seed = expected["seed"]
++        destination = output / str(seed)
++        actual = r.run(parts, "real", seed, cfg, destination, record["manifest_hash"])
++        if stable(expected) != stable(actual):
++            raise ValueError(f"validation reproduction mismatch for seed {seed}; do not use partial freeze")
++        meta = json.loads((destination / "metadata.json").read_text())
++        if r.file_hash(destination / "model.txt") != meta["model_hash"]:
++            raise ValueError(f"model hash mismatch for seed {seed}")
++        metadata_hashes[str(seed)] = r.file_hash(destination / "metadata.json")
++    receipt = {"status": "all_validation_models_frozen_not_approved_for_test",
++               "created_at_utc": datetime.now(UTC).isoformat(),
++               "validation_sha256": r.file_hash(aggregate), "manifest_hash": record["manifest_hash"],
++               "protocol_hash": record["config_hash"], "release_source_sha256": record["source_sha256"],
++               "model_metadata_sha256": metadata_hashes, "final_test_sealed": True}
++    with (output / "freeze-receipt.json").open("x") as f:
++        json.dump(receipt, f, indent=2, allow_nan=False)
++    return receipt
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--aggregate", type=Path, required=True)
++    parser.add_argument("--csv", type=Path, default=ROOT / "data/raw/train_transaction.csv")
++    parser.add_argument("--manifest", type=Path, default=ROOT / "data/split_manifest.json")
++    parser.add_argument("--config", type=Path, default=ROOT / "configs/release.yaml")
++    parser.add_argument("--output", type=Path, default=PRIVATE_ROOT / "week11")
++    args = parser.parse_args()
++    receipt = freeze(args.aggregate, args.csv, args.manifest, args.config, args.output)
++    print(json.dumps(receipt, indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_release_evidence.py b/tests/test_release_evidence.py
+new file mode 100644
+index 0000000..e3b83c6
+--- /dev/null
++++ b/tests/test_release_evidence.py
+@@ -0,0 +1,92 @@
++"""All fixtures in this file are synthetic; they never establish real acceptance."""
++import importlib
++import json
++from pathlib import Path
++from types import SimpleNamespace
++
++import pandas as pd
++import pytest
++
++from driftguard.pipeline import release as r
++
++
++@pytest.fixture
++def modules(monkeypatch):
++    monkeypatch.syspath_prepend(str(Path("scripts").resolve()))
++    return importlib.import_module("verify_real_dashboard"), importlib.import_module("freeze_week11_models")
++
++
++@pytest.fixture
++def synthetic_record(tmp_path):
++    cfg = json.loads(Path("configs/release.yaml").read_text())
++    windows = [{"window": 0, "start_rel_s": 0, "end_rel_s": 100, "eligible": True,
++                "fired": dict.fromkeys(r.POLICIES, False)}]
++    events = []
++    scenarios = {name: {"scope": "synthetic_natural" if name == "natural" else "controlled_simulation",
++                        "windows": windows, "events": events,
++                        "policies": {p: r.score_policy(windows, events, p, cfg) for p in r.POLICIES}}
++                 for name in ("natural", "covariate", "missingness", "confident_wrong")}
++    record = {"schema_version": "rc-1", "scope": "synthetic_smoke", "final_test_sealed": True,
++              "source_sha256": r.file_hash(r.__file__), "protocol": cfg, "config_hash": r.digest(cfg),
++              "manifest_hash": None, "dataset_sha256": None,
++              "runs": [{"seed": seed, "feature_names": list(r.FEATURES), "scenarios": scenarios}
++                       for seed in (42, 43, 44)]}
++    path = tmp_path / "fixture.json"
++    path.write_text(json.dumps(record))
++    return path, record
++
++
++def test_provenance_rejects_wrong_config_and_missing_scenario(modules, synthetic_record):
++    verifier, _ = modules
++    path, record = synthetic_record
++    assert verifier.read_record(path, True)["scope"] == "synthetic_smoke"
++    with pytest.raises(ValueError, match="real pre-final"):
++        verifier.read_record(path)
++    record["config_hash"] = "wrong"
++    path.write_text(json.dumps(record))
++    with pytest.raises(ValueError, match="protocol"):
++        verifier.read_record(path, True)
++    record["config_hash"] = r.digest(record["protocol"])
++    record["runs"][0]["scenarios"].pop("natural")
++    path.write_text(json.dumps(record))
++    with pytest.raises(ValueError, match="scenario"):
++        verifier.read_record(path, True)
++
++
++def test_policy_accounting_and_render_tampering(modules, synthetic_record):
++    verifier, _ = modules
++    path, record = synthetic_record
++    policy = record["runs"][0]["scenarios"]["natural"]["policies"]
++    frame = pd.DataFrame([{"policy": p, **{k: row[k] for k in verifier.POLICY_FIELDS}}
++                          for p, row in policy.items()])
++    verifier.assert_policy_table([SimpleNamespace(value=frame)], policy)
++    frame.loc[frame.policy == "combined", "precision"] = 1.0
++    with pytest.raises(AssertionError):
++        verifier.assert_policy_table([SimpleNamespace(value=frame)], policy)
++    policy["combined"]["precision"] = 1.0
++    path.write_text(json.dumps(record))
++    with pytest.raises(ValueError, match="denominator"):
++        verifier.read_record(path, True)
++
++
++def test_freeze_refuses_synthetic_before_data_read(modules, synthetic_record, tmp_path, monkeypatch):
++    _, freezer = modules
++    path, _ = synthetic_record
++
++    def forbidden(*_args):
++        raise AssertionError("CSV must not be opened")
++
++    monkeypatch.setattr(r, "load_real", forbidden)
++    with pytest.raises(ValueError, match="real pre-final"):
++        freezer.freeze(path, tmp_path / "missing.csv", Path("data/split_manifest.json"),
++                       Path("configs/release.yaml"), tmp_path / "output")
++    assert not (tmp_path / "output").exists()
++
++
++def test_freeze_comparison_excludes_only_timing(modules):
++    _, freezer = modules
++    first = {"seed": 42, "threshold": 0.3, "training_runtime_s": 1, "inference_ms_per_row": 0.2}
++    second = {**first, "training_runtime_s": 100, "inference_ms_per_row": 2}
++    assert freezer.stable(first) == freezer.stable(second)
++    second["threshold"] = 0.2
++    assert freezer.stable(first) != freezer.stable(second)
