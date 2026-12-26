@@ -22,13 +22,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "af8aff9236a272d8517a1e7750224ae440d42414adf52adf0b3ea9804a096363  DriftGuard_hardening.patch" | sha256sum -c -
-          cp DriftGuard_hardening.patch "$RUNNER_TEMP/"
+          echo "6ea9812f433d476963f1b0f5632e0943af6012aae1a60c39d88dc87648157948  DriftGuard_hardening_v2.patch" | sha256sum -c -
+          cp DriftGuard_hardening_v2.patch "$RUNNER_TEMP/"
           git fetch origin release/verified-integration
           test "$(git rev-parse origin/release/verified-integration)" = ac327154e0f89695c9ad6111c367b9f4bf0a6c90
           git switch -c release/verified-integration origin/release/verified-integration
-          git apply --check "$RUNNER_TEMP/DriftGuard_hardening.patch"
-          git apply --index "$RUNNER_TEMP/DriftGuard_hardening.patch"
+          git apply --check "$RUNNER_TEMP/DriftGuard_hardening_v2.patch"
+          git apply --index "$RUNNER_TEMP/DriftGuard_hardening_v2.patch"
           git diff --cached --check
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -42,6 +42,7 @@ jobs:
       - run: python -m pytest -q
       - run: PYTHONPATH=src python scripts/local_load_probe.py --requests 200
       - run: PYTHONPATH=src python -m driftguard.pipeline.release --mode synthetic --output /tmp/release-smoke.json
+      - run: PYTHONPATH=src python scripts/verify_real_dashboard.py --aggregate /tmp/release-smoke.json --output /tmp/dashboard-smoke.json --allow-synthetic-smoke
       - name: Update review branch without force
         run: git push origin HEAD:refs/heads/release/verified-integration
       - run: mkdir -p experiments/generated models/local && docker compose config --quiet
