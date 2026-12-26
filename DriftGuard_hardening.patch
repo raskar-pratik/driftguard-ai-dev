@@ -1,0 +1,446 @@
+diff --git a/Dockerfile b/Dockerfile
+index 40fad38..e815a0e 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -13,4 +13,4 @@ RUN useradd -m app && mkdir -p /data && chown app /data
+ USER app
+ EXPOSE 8000 8501
+ HEALTHCHECK CMD python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"
+-CMD ["uvicorn","driftguard.serve.app:app","--host","0.0.0.0","--port","8000"]
++CMD ["uvicorn","driftguard.serve.app:app","--host","0.0.0.0","--port","8000","--limit-concurrency","32","--timeout-keep-alive","5"]
+diff --git a/dashboard/app.py b/dashboard/app.py
+index 161e957..1c04aee 100644
+--- a/dashboard/app.py
++++ b/dashboard/app.py
+@@ -14,7 +14,10 @@ st.caption("MP-12.1 · Pre-Week-11 validation · final test sealed")
+ 
+ def fetch(path):
+     try:
+-        with urllib.request.urlopen(API+path, timeout=5) as r:
++        key = os.environ.get("DRIFTGUARD_API_KEY")
++        request = urllib.request.Request(API+path, headers={"Authorization": "Bearer "+key} if key else {})
++        # The existing tests and local no-auth mode use the simple URL interface.
++        with urllib.request.urlopen(request if key else API+path, timeout=5) as r:
+             return json.loads(r.read())
+     except (OSError, ValueError):
+         return {"error": "API unavailable"}
+@@ -49,7 +52,7 @@ with tabs[0]:
+         st.caption("Relative-week retrospective AUPRC, not a claim that a label-free estimator detected the decline.")
+     else:
+         cols[2].metric("Historical AUPRC change", "—")
+-    st.subheader("Synthetic prediction service")
++    st.subheader("Live prediction service · scope shown below")
+     st.json(summary)
+ 
+ with tabs[1]:
+diff --git a/docker-compose.yml b/docker-compose.yml
+index a1e283e..eb63ce3 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -4,6 +4,7 @@ services:
+     ports: ["127.0.0.1:8000:8000"]
+     volumes: ["driftguard-data:/data", "./experiments/generated:/app/experiments/generated:ro", "./models/local:/model-store:ro"]
+     environment:
++      DRIFTGUARD_API_KEY: "${DRIFTGUARD_API_KEY:-}"
+       DRIFTGUARD_MODEL_DIR: "${DRIFTGUARD_MODEL_DIR:-}"
+     healthcheck:
+       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/ready')"]
+@@ -13,7 +14,9 @@ services:
+   dashboard:
+     build: .
+     command: streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+-    environment: {DRIFTGUARD_API: "http://api:8000"}
++    environment:
++      DRIFTGUARD_API: "http://api:8000"
++      DRIFTGUARD_API_KEY: "${DRIFTGUARD_API_KEY:-}"
+     ports: ["127.0.0.1:8501:8501"]
+     depends_on:
+       api:
+diff --git a/docs/SECURITY_AND_SCALABILITY.md b/docs/SECURITY_AND_SCALABILITY.md
+new file mode 100644
+index 0000000..f928a80
+--- /dev/null
++++ b/docs/SECURITY_AND_SCALABILITY.md
+@@ -0,0 +1,54 @@
++# Security and scalability boundary
++
++This release is a **local academic / portfolio demonstration**, not an approved
++fraud-production service. The default Compose bindings are loopback-only.
++Do not expose Streamlit, Swagger, or the API directly to the internet.
++
++Controls: non-root container; read-only artifact mounts; no raw Kaggle data or
++model weights under Git; native model file hash check; strict bounded request
++schema and 64 KiB streaming body limit; sanitized validation errors;
++no-store/nosniff response headers; optional constant-time bearer verification
++for all /v1 routes; SQLite parameterized queries, WAL and five-second busy
++timeout; single-process idempotency; SQL aggregation avoids an unbounded
++Python list; separate real/synthetic counts and no mixed-scope alert.
++Uvicorn's concurrency limit (32) is overload protection, not a throughput SLA.
++
++Set a locally generated random 32+ ASCII character secret in
++`DRIFTGUARD_API_KEY` before starting both services if authentication is
++needed. The dashboard forwards this server-side to the API. **This does not
++authenticate dashboard visitors.** Do not put credentials in Git, screenshots,
++reports, or examples. Health/readiness remain unauthenticated and reveal only
++status. Keep model and aggregate files trusted and local: a hash proves
++consistency, not artifact authorship. Historical aggregates are public
++research summaries; all newly generated data-derived artifacts remain local
++until explicitly reviewed for allowed publication.
++
++The architecture intentionally uses a single Uvicorn worker and a local SQLite
++database. WAL supports read/write coordination, but not a distributed writer
++or horizontally scaled deployment. The database grows with predictions;
++production requires retention, access controls, migrations, backup/restore,
++durability testing, privacy review, TLS plus authentication at the reverse
++proxy for dashboard and API, a secrets manager, audited authorization, and
++a multi-worker database/queue architecture. Test and benchmark the intended
++hardware with representative traffic before stating a capacity or SLA.
++No CVE-free, penetration-test, or production-readiness claim is made.
++
++## Executed local evidence (26 December 2026)
++
++This environment used Linux CPython 3.12.16, FastAPI 0.141.1, Starlette 1.6.0,
++Pydantic 2.13.4 and HTTPX 0.28.1, rather than the exact GitHub CI lock.
++Three targeted security regression functions passed using TestClient.
++The following synthetic in-process probe persisted every request.
++These results measure local HTTPX/ASGI/SQLite request overhead, not a
++network, Docker, real LightGBM, or distributed production benchmark.
++
++| Concurrent clients | Requests | Persisted | Errors | Requests/s | p50 ms | p95 ms |
++|---:|---:|---:|---:|---:|---:|---:|
++| 1 | 200 | 200 | 0 | 322.4 | 2.65 | 6.10 |
++| 4 | 200 | 200 | 0 | 250.1 | 13.68 | 28.86 |
++| 8 | 200 | 200 | 0 | 264.6 | 28.46 | 58.11 |
++
++Reproduce from repository root with `PYTHONPATH=src python scripts/local_load_probe.py`;
++PowerShell: set `$env:PYTHONPATH="src"` first. Treat these numbers as
++a single run, not a guaranteed capacity. The increasing tail latency and
++single-worker SQLite design are reasons **not** to claim production scale.
+diff --git a/scripts/local_load_probe.py b/scripts/local_load_probe.py
+new file mode 100644
+index 0000000..e2d3124
+--- /dev/null
++++ b/scripts/local_load_probe.py
+@@ -0,0 +1,55 @@
++"""Bounded synthetic in-process load probe; not a network or production benchmark."""
++from __future__ import annotations
++
++import argparse
++import json
++import platform
++import statistics
++import tempfile
++import time
++from concurrent.futures import ThreadPoolExecutor
++from pathlib import Path
++
++from fastapi.testclient import TestClient
++
++from driftguard.serve.app import create_app
++
++
++def probe(requests: int, workers: int):
++    with tempfile.TemporaryDirectory() as tmp:
++        with TestClient(create_app(str(Path(tmp) / "probe.db"))) as client:
++            def one(i):
++                start = time.perf_counter()
++                response = client.post("/v1/predictions", json={
++                    "request_id": f"probe-{i}", "entity_id": f"synthetic-{i}",
++                    "event_time_rel_s": i, "features": {"x1": 1.0},
++                })
++                return response.status_code, 1000*(time.perf_counter() - start)
++
++            start = time.perf_counter()
++            with ThreadPoolExecutor(max_workers=workers) as pool:
++                results = list(pool.map(one, range(requests)))
++            elapsed = time.perf_counter()-start
++            timing = sorted(x[1] for x in results)
++            summary = client.get("/v1/monitoring/summary").json()
++            errors = sum(status != 200 for status, _ in results)
++            if errors or summary["n_predictions"] != requests:
++                raise RuntimeError("load probe failed request or persistence checks")
++            return {"workers": workers, "requests": requests, "errors": errors,
++                    "persisted": summary["n_predictions"], "requests_per_second": requests/elapsed,
++                    "p50_ms": statistics.median(timing),
++                    "p95_ms": timing[max(0, (95*len(timing)+99)//100-1)], "elapsed_s": elapsed}
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--requests", type=int, default=200)
++    args = parser.parse_args()
++    if not 20 <= args.requests <= 10000:
++        parser.error("requests must be 20–10000")
++    print(json.dumps({"scope": "synthetic_in_process", "python": platform.python_version(),
++                      "platform": platform.system(), "results": [probe(args.requests, w) for w in [1, 4, 8]]}, indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/driftguard/serve/app.py b/src/driftguard/serve/app.py
+index ba9f1ac..99c8173 100644
+--- a/src/driftguard/serve/app.py
++++ b/src/driftguard/serve/app.py
+@@ -8,22 +8,28 @@ import sqlite3
+ import threading
+ from contextlib import asynccontextmanager
+ from pathlib import Path
++from typing import Literal
+ 
+-from fastapi import FastAPI, HTTPException
+-from pydantic import BaseModel
++from fastapi import FastAPI, HTTPException, Query
++from fastapi.exceptions import RequestValidationError
++from fastapi.responses import JSONResponse
++from pydantic import BaseModel, ConfigDict, Field
++
++from driftguard.serve.security import ApiBoundary
+ 
+ 
+ class PredictionIn(BaseModel):
+-    schema_version: str = "0.3.1"
+-    request_id: str
+-    entity_id: str
+-    event_time_rel_s: float
+-    feature_schema_version: str = "synthetic-v1"
+-    features: dict[str, float | None]
++    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
++    schema_version: Literal["0.3.1"] = "0.3.1"
++    request_id: str = Field(min_length=1, max_length=128)
++    entity_id: str = Field(min_length=1, max_length=128)
++    event_time_rel_s: float = Field(ge=0)
++    feature_schema_version: str = Field(default="synthetic-v1", max_length=64)
++    features: dict[str, float | None] = Field(max_length=128)
+ 
+ 
+ def _payload_hash(body: PredictionIn) -> str:
+-    canonical = json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":"))
++    canonical = json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":"), allow_nan=False)
+     return hashlib.sha256(canonical.encode()).hexdigest()
+ 
+ 
+@@ -46,7 +52,10 @@ def create_app(db_path=None):
+         if model_info["features"] != list(FEATURES) or file_hash(directory / "model.txt") != model_info["model_hash"]:
+             raise ValueError("model schema or hash mismatch")
+         model = Booster(model_file=str(directory / "model.txt"))
+-    db = sqlite3.connect(path, check_same_thread=False)
++    db = sqlite3.connect(path, check_same_thread=False, timeout=5)
++    db.execute("PRAGMA busy_timeout=5000")
++    if path != ":memory:":
++        db.execute("PRAGMA journal_mode=WAL")
+     lock = threading.Lock()
+     db.execute(
+         "CREATE TABLE IF NOT EXISTS predictions("
+@@ -66,6 +75,14 @@ def create_app(db_path=None):
+                 app.state.db_closed = True
+ 
+     app = FastAPI(title="DriftGuard AI", lifespan=lifespan)
++    app.add_middleware(ApiBoundary)
++
++    @app.exception_handler(RequestValidationError)
++    async def invalid_request(_request, _exc):
++        # Never echo the submitted feature values or malformed non-finite JSON.
++        return JSONResponse({"detail": {"error": {"code": "invalid_request",
++                             "message": "Request does not satisfy the declared schema"}}}, 422)
++
+     app.state.db_path = path
+     app.state.db_closed = False
+ 
+@@ -95,7 +112,7 @@ def create_app(db_path=None):
+                 (body.request_id,),
+             ).fetchone()
+             if row:
+-                if row[1] is not None and row[1] != request_hash:
++                if row[1] is None or row[1] != request_hash:
+                     raise _error(
+                         409, "idempotency_conflict", "request_id reused with different payload"
+                     )
+@@ -125,7 +142,7 @@ def create_app(db_path=None):
+                 synthetic = model_info["scope"] != "real_validation"
+             else:
+                 x1 = body.features.get("x1")
+-                if x1 is None or not math.isfinite(x1):
++                if body.feature_schema_version != "synthetic-v1" or set(body.features) - {"x1", "x2"} or x1 is None or not math.isfinite(x1):
+                     raise _error(422, "invalid_features", "missing/invalid x1")
+                 proba = 1 / (1 + math.exp(-max(-700, min(700, x1))))
+                 cutoff, model_version, synthetic = 0.5, "synthetic-baseline-v0", True
+@@ -148,21 +165,30 @@ def create_app(db_path=None):
+             return out
+ 
+     @app.get("/v1/monitoring/summary")
+-    def summary(threshold: float = 0.5):
++    def summary(threshold: float = Query(default=0.5, ge=0, le=1)):
+         with lock:
+             if app.state.db_closed:
+                 raise _error(503, "not_ready", "db closed")
+-            rows = db.execute(
+-                "SELECT proba_positive, payload FROM predictions ORDER BY request_id"
+-            ).fetchall()
+-        n = len(rows)
+-        avg = sum(r[0] for r in rows) / n if n else None
++            # SQLite aggregates avoid allocating an unbounded Python list. Legacy outputs
++            # missing the synthetic flag are conservatively classified as synthetic.
++            n, avg, real_n = db.execute(
++                "SELECT COUNT(*), AVG(proba_positive), "
++                "COALESCE(SUM(CASE WHEN json_valid(payload) THEN CASE WHEN "
++                "json_extract(payload, '$.synthetic') = 0 THEN 1 ELSE 0 END ELSE 0 END), 0) "
++                "FROM predictions"
++            ).fetchone()
++        mixed = 0 < real_n < n
++        if mixed:
++            avg = None  # Never calculate a monitoring alert across evidence scopes.
+         return {
+             "n_predictions": n,
+             "avg_proba_positive": avg,
+             "output_threshold": threshold,
+             "alert": bool(avg is not None and avg > threshold),
+-            "synthetic": all(json.loads(r[1]).get("synthetic", True) for r in rows),
++            "synthetic": real_n == 0,
++            "scope": "empty" if not n else "mixed" if mixed else "real_validation" if real_n else "synthetic_smoke",
++            "n_real": real_n,
++            "n_synthetic": n - real_n,
+         }
+ 
+     @app.get("/v1/experiments/summary")
+diff --git a/src/driftguard/serve/security.py b/src/driftguard/serve/security.py
+new file mode 100644
+index 0000000..0a57eff
+--- /dev/null
++++ b/src/driftguard/serve/security.py
+@@ -0,0 +1,85 @@
++"""Bounded local-demo API requests. No claim of internet-facing production readiness."""
++from __future__ import annotations
++
++import hmac
++import os
++
++from starlette.responses import JSONResponse
++
++MAX_PREDICTION_BYTES = 64 * 1024
++
++
++class ApiBoundary:
++    """Limit prediction bodies (including chunked requests) and optionally authenticate /v1."""
++
++    def __init__(self, app):
++        self.app = app
++        self.api_key = os.environ.get("DRIFTGUARD_API_KEY", "")
++        if self.api_key and (len(self.api_key) < 32 or not self.api_key.isascii()):
++            raise ValueError("DRIFTGUARD_API_KEY must be at least 32 ASCII characters")
++
++    async def __call__(self, scope, receive, send):
++        if scope["type"] != "http":
++            await self.app(scope, receive, send)
++            return
++
++        async def secured_send(message):
++            if message["type"] == "http.response.start":
++                headers = list(message.get("headers", []))
++                headers += [
++                    (b"x-content-type-options", b"nosniff"),
++                    (b"cache-control", b"no-store"),
++                    (b"referrer-policy", b"no-referrer"),
++                ]
++                message = {**message, "headers": headers}
++            await send(message)
++
++        async def reject(status, code, message):
++            response = JSONResponse({"detail": {"error": {"code": code, "message": message}}}, status)
++            await response(scope, receive, secured_send)
++
++        headers = scope.get("headers", [])
++        if scope["path"].startswith("/v1/") and self.api_key:
++            credentials = [v for k, v in headers if k == b"authorization"]
++            if len(credentials) != 1 or not hmac.compare_digest(
++                credentials[0], ("Bearer " + self.api_key).encode("ascii")
++            ):
++                await reject(401, "unauthorized", "Bearer credential required")
++                return
++
++        if scope["path"] == "/v1/predictions" and scope["method"] == "POST":
++            lengths = [v for k, v in headers if k == b"content-length"]
++            try:
++                length = int(lengths[0]) if lengths else None
++                if len(lengths) > 1 or (length is not None and length < 0):
++                    raise ValueError
++            except ValueError:
++                await reject(400, "invalid_length", "Invalid content length")
++                return
++            if length is not None and length > MAX_PREDICTION_BYTES:
++                await reject(413, "body_too_large", "Prediction body exceeds 64 KiB")
++                return
++            body = bytearray()
++            while True:
++                message = await receive()
++                if message["type"] == "http.disconnect":
++                    return
++                chunk = message.get("body", b"")
++                if len(body) + len(chunk) > MAX_PREDICTION_BYTES:
++                    await reject(413, "body_too_large", "Prediction body exceeds 64 KiB")
++                    return
++                body.extend(chunk)
++                if not message.get("more_body"):
++                    break
++            sent = False
++
++            async def bounded_receive():
++                nonlocal sent
++                if not sent:
++                    sent = True
++                    return {"type": "http.request", "body": bytes(body), "more_body": False}
++                return await receive()
++
++            await self.app(scope, bounded_receive, secured_send)
++            return
++        await self.app(scope, receive, secured_send)
+diff --git a/tests/test_security.py b/tests/test_security.py
+new file mode 100644
+index 0000000..deea307
+--- /dev/null
++++ b/tests/test_security.py
+@@ -0,0 +1,45 @@
++from concurrent.futures import ThreadPoolExecutor
++
++from fastapi.testclient import TestClient
++
++from driftguard.serve.app import create_app
++
++
++def body(request_id="req"):
++    return {"request_id": request_id, "entity_id": "demo",
++            "event_time_rel_s": 1.0, "features": {"x1": 1.0}}
++
++
++def test_optional_auth_and_headers(tmp_path, monkeypatch):
++    monkeypatch.setenv("DRIFTGUARD_API_KEY", "test-only-not-a-credential-" + "X"*32)
++    token = "Bearer " + "test-only-not-a-credential-" + "X"*32
++    with TestClient(create_app(str(tmp_path/"db"))) as client:
++        assert client.get("/health").status_code == 200
++        assert client.post("/v1/predictions", json=body()).status_code == 401
++        response = client.post("/v1/predictions", json=body(), headers={"Authorization": token})
++        assert response.status_code == 200
++        assert response.headers["cache-control"] == "no-store"
++        assert response.headers["x-content-type-options"] == "nosniff"
++
++
++def test_bounded_payload_and_validation(tmp_path):
++    with TestClient(create_app(str(tmp_path/"db"))) as client:
++        assert client.post("/v1/predictions", content=b"x"*65537).status_code == 413
++        # No declared content length: actual streamed bytes must also be bounded.
++        assert client.post("/v1/predictions", content=iter([b"x"*40000, b"x"*30000])).status_code == 413
++        invalid = '{"request_id":"req","entity_id":"demo","event_time_rel_s":NaN,"features":{"x1":1}}'
++        assert client.post("/v1/predictions", content=invalid, headers={"content-type": "application/json"}).status_code == 422
++        assert client.post("/v1/predictions", json={**body(), "unexpected": True}).status_code == 422
++        assert client.post("/v1/predictions", json={**body(), "request_id": "x"*129}).status_code == 422
++        assert client.get("/v1/monitoring/summary?threshold=1.5").status_code == 422
++
++
++def test_parallel_idempotency_and_aggregate(tmp_path):
++    with TestClient(create_app(str(tmp_path/"db"))) as client:
++        with ThreadPoolExecutor(max_workers=8) as pool:
++            responses = list(pool.map(lambda _: client.post("/v1/predictions", json=body()), range(32)))
++        assert all(r.status_code == 200 for r in responses)
++        assert all(r.json() == responses[0].json() for r in responses)
++        result = client.get("/v1/monitoring/summary").json()
++        assert result["n_predictions"] == 1 and result["scope"] == "synthetic_smoke"
++        assert result["n_real"] == 0 and result["n_synthetic"] == 1
