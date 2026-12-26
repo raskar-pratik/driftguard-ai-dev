@@ -18,9 +18,11 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.lock.txt
       - run: pip check
-      - run: ruff check src tests dashboard
+      - run: ruff check src tests dashboard scripts
       - run: python -m pytest -q
       - run: PYTHONPATH=src python -m driftguard.pipeline.release --mode synthetic --output /tmp/release-smoke.json
+      - run: PYTHONPATH=src python scripts/verify_real_dashboard.py --aggregate /tmp/release-smoke.json --output /tmp/dashboard-smoke.json --allow-synthetic-smoke
+      - run: PYTHONPATH=src python scripts/local_load_probe.py --requests 200
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 15
