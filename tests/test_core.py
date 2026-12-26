@@ -194,3 +194,16 @@ def test_cbpe_ci95_hand_checked():
     assert abs(out["estimated_accuracy_ci95"][0] - (0.9 - half)) < 1e-9
     assert out["estimated_accuracy_ci95"][1] == 1.0  # clipped
     assert out["n"] == 2
+
+def test_409_changed_payload_and_503_close(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from driftguard.serve.app import create_app
+    c=TestClient(create_app(str(tmp_path/"t.db")),raise_server_exceptions=False)
+    b={"request_id":"r1","entity_id":"e1","event_time_rel_s":0,"features":{"x1":1}}
+    assert c.post("/v1/predictions",json=b).status_code==200
+    b2=dict(b,features={"x1":2})
+    assert c.post("/v1/predictions",json=b2).status_code==409
+    with TestClient(create_app(str(tmp_path/"u.db")),raise_server_exceptions=False) as c2:
+        assert c2.get("/ready").status_code==200
+    assert c2.get("/ready").status_code==503
