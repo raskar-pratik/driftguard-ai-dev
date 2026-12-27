@@ -53,7 +53,15 @@ jobs:
           docker exec "$ctr" python -m pip check
           python runtime_probe.py | tee telemetry-network-evidence.json
           docker compose -f compose.runtime.yml restart monitoring
-          curl --retry 15 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:8080/ready
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --silent --show-error --fail --max-time 2 http://127.0.0.1:8080/ready; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = 1
           python - <<'PY'
           import json,os,urllib.request
           from pathlib import Path
