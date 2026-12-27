@@ -1,0 +1,86 @@
+name: exact release endurance and recovery
+on:
+  push:
+    branches: [release/guarded-integration]
+    paths: [.github/workflows/verify-endurance-recovery.yml]
+permissions:
+  contents: read
+jobs:
+  endurance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 42caeb8b3bb143a9567a19bc6095cf12b24bd2ae
+          persist-credentials: false
+      - name: Verify exact revision and build isolated synthetic services
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 42caeb8b3bb143a9567a19bc6095cf12b24bd2ae
+          mkdir -p experiments/generated models/local
+          KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
+          echo "::add-mask::$KEY"
+          echo "DRIFTGUARD_API_KEY=$KEY" >> "$GITHUB_ENV"
+          DRIFTGUARD_API_KEY="$KEY" docker compose up --build -d --wait --wait-timeout 120
+          test "$(docker compose exec -T api id -u)" != 0
+          test "$(docker compose exec -T dashboard id -u)" != 0
+      - name: Bounded concurrent synthetic HTTP load
+        run: |
+          set -euo pipefail
+          python scripts/network_release_probe.py --requests 1000 | tee load-evidence.json
+          python -c 'import json; e=json.load(open("load-evidence.json")); assert e["persisted"]==4001 and all(x["errors"]==0 for x in e["results"])'
+      - name: Concurrent idempotency and conflict before restart
+        run: |
+          python - <<'PY'
+          import json
+          from concurrent.futures import ThreadPoolExecutor
+          from scripts.network_release_probe import call
+          summary = '/v1/monitoring/summary'
+          path = '/v1/predictions'
+          before = call(summary)[1]['n_predictions']
+          body = {'request_id':'endurance-idempotency','entity_id':'synthetic-only','event_time_rel_s':1,'features':{'x1':0.7}}
+          with ThreadPoolExecutor(max_workers=16) as pool:
+              responses = list(pool.map(lambda _: call(path, body), range(64)))
+          assert all(x[0]==200 and x[1]==responses[0][1] for x in responses)
+          conflict = {**body, 'entity_id':'conflicting-synthetic'}
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              conflicts = list(pool.map(lambda _: call(path, conflict), range(16)))
+          assert all(x[0]==409 for x in conflicts)
+          count = call(summary)[1]['n_predictions']
+          assert count==before+1
+          json.dump({'request':body,'response':responses[0][1],'persisted':count,'concurrent_duplicates':64,'conflicts_rejected':16},open('recovery-private-fixture.json','w'))
+          print('64 concurrent same-payload calls produced one stored prediction; 16 conflicts rejected')
+          PY
+      - name: Restart API and verify preserved state
+        run: |
+          set -euo pipefail
+          START=$SECONDS
+          docker compose restart api
+          docker compose up -d --wait --wait-timeout 120
+          export RECOVERY_SECONDS=$((SECONDS-START))
+          python - <<'PY'
+          import json, os, platform
+          from scripts.network_release_probe import call
+          fixture=json.load(open('recovery-private-fixture.json'))
+          summary='/v1/monitoring/summary'; path='/v1/predictions'
+          assert call('/ready',auth=False)[1]['synthetic_fixture'] is True
+          assert call(summary)[1]['n_predictions']==fixture['persisted']
+          status, body, _, _=call(path,fixture['request'])
+          assert status==200 and body==fixture['response']
+          assert call(summary)[1]['n_predictions']==fixture['persisted']
+          assert call(path,{**fixture['request'],'entity_id':'post-restart-conflict'})[0]==409
+          report={'scope':'synthetic_isolated_hosted_runner','source_revision':'42caeb8b3bb143a9567a19bc6095cf12b24bd2ae','logical_cpu_count':os.cpu_count(),'platform':platform.platform(),'persisted_through_restart':fixture['persisted'],'concurrent_duplicates':64,'pre_restart_conflicts_rejected':16,'post_restart_conflict_rejected':True,'restart_wait_seconds':int(os.environ['RECOVERY_SECONDS']),'status':'pass','production_certified':False}
+          json.dump(report,open('recovery-evidence.json','w'),indent=2)
+          print(json.dumps(report,indent=2))
+          PY
+          curl --fail http://127.0.0.1:8501/_stcore/health
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-endurance-and-recovery
+          path: |
+            load-evidence.json
+            recovery-evidence.json
+      - if: always()
+        run: docker compose down -v
