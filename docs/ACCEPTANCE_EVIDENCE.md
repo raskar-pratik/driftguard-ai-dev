@@ -31,3 +31,14 @@ A freeze receipt is evidence of validation reproduction, not authorization for f
 ## Decision
 
 Keep main unchanged until the latest real evidence, independent review and academic gates pass. No fabricated test, signature, certification, or approval.
+
+
+## 27 December 2026 — direct verification update (supersedes prior status)
+
+- Scientific source revision **cd3198e359f8039fded1f0a96b79f29ce319d3bf** (PR #3). ChatGPT reproduced and corrected the missing-week continuity defect; protocol bumped to rc-v2-proposed; historical outputs retained. Hosted [correction workflow](https://github.com/raskar-pratik/driftguard-ai-dev/actions/runs/52053651021) passed **51 tests** (1 warning), Ruff, three seeds × four synthetic scenarios, guarded dashboard and Docker health. Published only after successful checks. Real validation from rc-v1 is not interchangeable with rc-v2. No sealed-test data was read.
+- [Isolated runtime audit](https://github.com/raskar-pratik/driftguard-ai-dev/actions/runs/52053293439) PASS: exact 42caeb8 API source, no Streamlit/Pillow or LightGBM/pipeline installed, pinned current pip, strict scan of every installed Python package, authenticated non-root read-only Docker API and synthetic network probes. This is an isolated demonstration build, not a clean audit or deployable certification of the full research environment. API source unchanged in cd3198e.
+- [Endurance and recovery](https://github.com/raskar-pratik/driftguard-ai-dev/actions/runs/52037046921) PASS on 42caeb8: 4,002 records persisted through restart; zero load errors, peak 897.7 req/s (8 concurrent workers), p95 18.69 ms at that tier. Synthetic service only.
+- Full research dependency audit remains blocked by Pillow CVE-2026-137940 and LightGBM CVE-2026-92786; do not waive or suppress findings. No public live deployment.
+- Guarded real-data dashboard and all-seed freeze: pending licensed training CSV on the original participant account; the actual rc-v2 real aggregate has not been generated in this environment. Historical committed aggregates are not the new validation run. No second competition entry or unlicensed mirror.
+- Academic export: pre-final 28-page A4 report and A1 poster prepared. Official identifiers, signatures, signed logs, strict real evidence and official Week 11 results remain pending.
+- Review: ChatGPT's direct technical review is not an independent Ember approval. No external agent contacted during this update. No production-scale or university certification claimed; retain main unchanged until genuine gates pass.
