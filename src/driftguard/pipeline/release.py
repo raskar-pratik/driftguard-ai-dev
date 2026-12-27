@@ -212,7 +212,7 @@ def intervention(frame, scenario, seed):
 
 def protocol():
     # Fixed defaults proposed for validation; do not claim guide pre-approval.
-    return {"version": "rc-v1-proposed", "metric_name": "accuracy", "delta": 0.04,
+    return {"version": "rc-v2-proposed", "metric_name": "accuracy", "delta": 0.04,
             "consecutive": 2, "min_n": 100, "horizon_s": 2*WEEK, "late_horizon_s": WEEK,
             "label_delay_s": WEEK, "equivalent_month_s": 30*86400,
             "ks": 0.20, "psi": 0.25, "mmd": 0.10, "missing": 0.15,
@@ -221,9 +221,22 @@ def protocol():
             "label_schedule_simulated": True, "approved_by": None}
 
 
+def window_gap(previous, current):
+    """A missing weekly window terminates continuity; duplicates/order errors fail closed."""
+    if previous is None:
+        return False
+    if current <= previous:
+        raise ValueError("window indices must be strictly increasing")
+    return current != previous + 1
+
+
 def events_from_windows(rows, floor, cfg):
     events, run = [], []
+    previous = None
     for row in rows:
+        if window_gap(previous, row["window"]):
+            run = []
+        previous = row["window"]
         if row["eligible"] and row["actual_metric"] < floor:
             run.append(row)
         else:
@@ -239,7 +252,11 @@ def events_from_windows(rows, floor, cfg):
 def score_policy(rows, events, policy, cfg):
     # Continuous alert firing becomes a single episode; a gap closes/reopens it.
     episodes, active = [], False
+    previous = None
     for row in rows:
+        if window_gap(previous, row["window"]):
+            active = False
+        previous = row["window"]
         fired = row["eligible"] and row["fired"][policy]
         if fired and not active:
             episodes.append({"episode_id": f"{policy}-{row['window']}",
