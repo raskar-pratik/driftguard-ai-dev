@@ -1,0 +1,30 @@
+# Private loopback staging. Do not bind directly to the public internet.
+services:
+  monitoring:
+    build:
+      context: .
+      dockerfile: Dockerfile.runtime
+    ports:
+      - "127.0.0.1:8080:8000"
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 2
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    volumes:
+      - telemetry-data:/data
+      - type: bind
+        source: ${DG_POLICY_FILE:?set path to privately approved policy}
+        target: /run/driftguard/policy.json
+        read_only: true
+      - type: bind
+        source: ${DG_KEY_FILE:?set path to private runtime key}
+        target: /run/driftguard/api-key
+        read_only: true
+    restart: "no"
+volumes:
+  telemetry-data:
