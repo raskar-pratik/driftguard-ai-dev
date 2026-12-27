@@ -1,0 +1,170 @@
+name: verify corrected weekly alert continuity
+on:
+  push:
+    branches: [release/guarded-integration]
+    paths: ['.github/workflows/verify-window-continuity.yml']
+permissions:
+  contents: write
+jobs:
+  validate-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 42caeb8b3bb143a9567a19bc6095cf12b24bd2ae
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reproduce defect and apply versioned correction
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 42caeb8b3bb143a9567a19bc6095cf12b24bd2ae
+          python - <<'PY'
+          import ast, json
+          from pathlib import Path
+          p=Path('src/driftguard/pipeline/release.py')
+          cfg=Path('configs/release.yaml')
+          s=p.read_text()
+          tree=ast.parse(s)
+          ns={}
+          fns=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ('events_from_windows','score_policy')]
+          exec(compile(ast.Module(body=fns,type_ignores=[]),str(p),'exec'),ns)
+          rows=[{'window':w,'start_rel_s':w*604800,'end_rel_s':(w+1)*604800,'eligible':True,'actual_metric':.5,'fired':{'statistical':True}} for w in (1,3)]
+          assert len(ns['events_from_windows'](rows,.9,json.loads(cfg.read_text())))==1, 'expected known reproduction'
+          print('Reproduced: missing weekly window incorrectly bridged')
+          a='def events_from_windows(rows, floor, cfg):\n    events, run = [], []\n    for row in rows:\n'
+          b='''def window_gap(previous, current):
+              """A missing weekly window terminates continuity; duplicates/order errors fail closed."""
+              if previous is None:
+                  return False
+              if current <= previous:
+                  raise ValueError("window indices must be strictly increasing")
+              return current != previous + 1
+          
+          
+          def events_from_windows(rows, floor, cfg):
+              events, run = [], []
+              previous = None
+              for row in rows:
+                  if window_gap(previous, row["window"]):
+                      run = []
+                  previous = row["window"]
+          '''
+          assert s.count(a)==1
+          s=s.replace(a,b)
+          a='    episodes, active = [], False\n    for row in rows:\n        fired ='
+          b='''    episodes, active = [], False
+              previous = None
+              for row in rows:
+                  if window_gap(previous, row["window"]):
+                      active = False
+                  previous = row["window"]
+                  fired ='''
+          assert s.count(a)==1
+          s=s.replace(a,b)
+          assert s.count('rc-v1-proposed')==1 and cfg.read_text().count('rc-v1-proposed')==1
+          p.write_text(s.replace('rc-v1-proposed','rc-v2-proposed'))
+          cfg.write_text(cfg.read_text().replace('rc-v1-proposed','rc-v2-proposed'))
+          PY
+          cat > tests/test_window_continuity.py <<'PY'
+          """Scientific continuity regressions; synthetic fixtures only."""
+          import pytest
+          
+          from driftguard.pipeline.release import events_from_windows, protocol, score_policy
+          
+          
+          def row(w, eligible=True, fired=True, low=True):
+              return {
+                  "window": w, "start_rel_s": w * 604800, "end_rel_s": (w + 1) * 604800,
+                  "eligible": eligible, "actual_metric": .5 if low else .95,
+                  "fired": {"statistical": fired},
+              }
+          
+          
+          def test_missing_week_breaks_degradation_and_alert_episode():
+              cfg = protocol()
+              rows = [row(1), row(3)]
+              assert events_from_windows(rows, .9, cfg) == []
+              assert score_policy(rows, [], "statistical", cfg)["episodes"] == 2
+          
+          
+          def test_contiguous_low_windows_confirm_exactly_one_event():
+              cfg = protocol()
+              rows = [row(1), row(2), row(3), row(4)]
+              events = events_from_windows(rows, .9, cfg)
+              assert len(events) == 1
+              assert events[0]["start_rel_s"] == rows[0]["start_rel_s"]
+              assert score_policy(rows, events, "statistical", cfg)["episodes"] == 1
+          
+          
+          def test_ineligible_window_breaks_continuity():
+              cfg = protocol()
+              rows = [row(1), row(2, eligible=False), row(3)]
+              assert events_from_windows(rows, .9, cfg) == []
+              assert score_policy(rows, [], "statistical", cfg)["episodes"] == 2
+          
+          
+          @pytest.mark.parametrize("indices", [(1, 1), (2, 1)])
+          def test_duplicate_or_unordered_windows_rejected(indices):
+              cfg = protocol()
+              rows = [row(w) for w in indices]
+              with pytest.raises(ValueError, match="strictly increasing"):
+                  events_from_windows(rows, .9, cfg)
+              with pytest.raises(ValueError, match="strictly increasing"):
+                  score_policy(rows, [], "statistical", cfg)
+          PY
+          cat > docs/WINDOW_CONTINUITY_REVIEW.md <<'EOF'
+          # Scientific correction: discontinuous weekly windows
+          
+          Prior rc-v1-proposed incorrectly bridged absent weekly windows when
+          forming event runs and alert episodes. Two eligible low windows with
+          indices 1 and 3 could be treated as two consecutive weeks. The issue
+          was reproduced directly on 42caeb8, without IEEE-CIS access.
+          
+          rc-v2-proposed resets degradation and episode continuity at gaps,
+          retains reset on ineligible windows, and rejects duplicate or
+          unordered indices. Five fixture regressions cover these cases.
+          This is a protocol version change, not an empirical result. Historical
+          real-validation artifacts are retained unchanged. The previous guarded
+          aggregate must not be relabelled as rc-v2: rerun the frozen authorized
+          validation split using the new code before any scientific claim or
+          model freeze. Academic Week 11 remains sealed. Independent review and
+          actual guide protocol approval remain pending. No new approval claimed.
+          EOF
+          git diff --check
+      - name: Verify regression suite and guarded dashboard synthetic scopes
+        run: |
+          python -m pip install -r requirements.lock.txt
+          python -m pip check
+          ruff check src tests dashboard scripts
+          python -m pytest -q
+          PYTHONPATH=src python -m driftguard.pipeline.release --mode synthetic --output /tmp/window-smoke.json
+          PYTHONPATH=src python scripts/verify_real_dashboard.py --aggregate /tmp/window-smoke.json --output /tmp/window-dashboard.json --allow-synthetic-smoke
+      - name: Verify latest Docker services
+        run: |
+          mkdir -p experiments/generated models/local
+          docker compose up --build -d --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:8000/ready
+          curl -fsS http://127.0.0.1:8501/_stcore/health
+      - if: always()
+        run: docker compose down -v
+      - name: Publish only verified correction on existing PR branch
+        run: |
+          set -euo pipefail
+          expected=42caeb8b3bb143a9567a19bc6095cf12b24bd2ae
+          test "$(git ls-remote origin refs/heads/release/verified-integration | cut -f1)" = "$expected"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add configs/release.yaml src/driftguard/pipeline/release.py tests/test_window_continuity.py docs/WINDOW_CONTINUITY_REVIEW.md
+          git commit -m 'fix: version protocol and reset alert continuity across missing weeks'
+          git push origin HEAD:refs/heads/release/verified-integration
+          git rev-parse HEAD
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-continuity-synthetic-verification
+          path: /tmp/window-dashboard.json
