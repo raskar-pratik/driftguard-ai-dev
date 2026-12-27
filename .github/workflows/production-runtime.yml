@@ -1,0 +1,93 @@
+name: production runtime candidate
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  telemetry-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test isolated telemetry runtime
+        run: |
+          set -euo pipefail
+          python -m pip install --no-deps -r requirements.runtime.lock.txt
+          grep -E '^(httpx|httpcore|certifi)==' requirements.lock.txt > /tmp/runtime-test-lock.txt
+          python -m pip install --no-deps -r /tmp/runtime-test-lock.txt
+          python -m pip check
+          python -m unittest -v runtime_tests 2>&1 | tee runtime-unit-evidence.txt
+      - name: Build and start authenticated private staging
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/dg-private"
+          python - <<'PY'
+          import os,json,secrets
+          from pathlib import Path
+          d=Path(os.environ['RUNNER_TEMP'])/'dg-private'
+          (d/'api-key').write_text(secrets.token_hex(32))
+          (d/'policy.json').write_text(json.dumps({
+            'schema_version':'runtime-v1','scope':'synthetic_smoke','model_version':'fixture-v1',
+            'calibration_version':'cal-v1','threshold':0.5,'reference_mean':0.2,
+            'accuracy_floor':0.8,'mean_delta':0.2,'window_seconds':60,'min_n':2,'max_records':10000
+          }))
+          PY
+          # Host directory is restricted; fixture files readable by the unprivileged container.
+          chmod 444 "$RUNNER_TEMP/dg-private/"*
+          echo "DG_POLICY_FILE=$RUNNER_TEMP/dg-private/policy.json" >> "$GITHUB_ENV"
+          echo "DG_KEY_FILE=$RUNNER_TEMP/dg-private/api-key" >> "$GITHUB_ENV"
+      - name: Hosted Docker security and bounded workload
+        run: |
+          set -euo pipefail
+          docker compose -f compose.runtime.yml up --build -d --wait --wait-timeout 120
+          ctr=$(docker compose -f compose.runtime.yml ps -q monitoring)
+          test "$(docker exec "$ctr" id -u)" = 10001
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$ctr")" = true
+          docker exec "$ctr" python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('lightgbm','PIL','streamlit','pandas','numpy'))"
+          docker exec "$ctr" python -m pip list --format=freeze > telemetry-runtime-installed.txt
+          docker exec "$ctr" python -m pip check
+          python runtime_probe.py | tee telemetry-network-evidence.json
+          docker compose -f compose.runtime.yml restart monitoring
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --silent --show-error --fail --max-time 2 http://127.0.0.1:8080/ready; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = 1
+          python - <<'PY'
+          import json,os,urllib.request
+          from pathlib import Path
+          key=Path(os.environ['DG_KEY_FILE']).read_text().strip()
+          req=urllib.request.Request('http://127.0.0.1:8080/v1/windows',headers={'Authorization':'Bearer '+key})
+          with urllib.request.urlopen(req) as f: data=json.load(f)
+          assert data['windows'][0]['n']==400
+          assert data['scope']=='synthetic_smoke'
+          Path('telemetry-recovery-evidence.json').write_text(json.dumps({'persisted_records':400,'scope':'synthetic_smoke','restart_verified':True}))
+          PY
+      - name: Strict separate Python runtime audit
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s telemetry-runtime-installed.txt
+          python -m pip install pip-audit
+          pip-audit --strict --no-deps --disable-pip -r telemetry-runtime-installed.txt --format json -o telemetry-runtime-audit.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: telemetry-candidate-evidence
+          path: |
+            runtime-unit-evidence.txt
+            telemetry-runtime-installed.txt
+            telemetry-network-evidence.json
+            telemetry-recovery-evidence.json
+            telemetry-runtime-audit.json
+      - if: always()
+        run: docker compose -f compose.runtime.yml down -v || true

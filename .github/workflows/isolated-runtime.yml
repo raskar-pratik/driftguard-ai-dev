@@ -1,0 +1,92 @@
+name: isolated API runtime security
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  isolated-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build restricted synthetic API from exact release
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          mkdir -p /tmp/dg-api/src/driftguard /tmp/dg-api/experiments
+          cp -r src/driftguard/serve /tmp/dg-api/src/driftguard/
+          cp src/driftguard/__init__.py /tmp/dg-api/src/driftguard/
+          cp experiments/{baseline,advanced,expanded,calibration_replay,replay_windows,policy_comparison}.json /tmp/dg-api/experiments/
+          python - <<'PY'
+          from pathlib import Path
+          names = {'annotated-doc','annotated-types','anyio','click','fastapi','h11','idna','opentelemetry-api','pydantic','pydantic_core','starlette','typing-extensions','typing-inspection','uvicorn'}
+          lines = [line.strip() for line in Path('requirements.lock.txt').read_text().splitlines() if line.split('==')[0].lower().replace('_','-') in {n.replace('_','-') for n in names}]
+          assert len(lines) == len(names), lines
+          Path('/tmp/dg-api/runtime-lock.txt').write_text('\n'.join(lines)+'\n')
+          PY
+          cat >/tmp/dg-api/Dockerfile <<'DOCKER'
+          FROM python:3.12-slim
+          WORKDIR /app
+          COPY runtime-lock.txt .
+          RUN python -m pip install --no-cache-dir --upgrade pip==26.3.1 && pip install --no-cache-dir --no-deps -r runtime-lock.txt && pip check
+          COPY src ./src
+          COPY experiments ./experiments
+          RUN useradd --uid 10001 --no-create-home app && mkdir /data && chown app /data
+          USER 10001
+          ENV PYTHONPATH=/app/src DRIFTGUARD_DB=/data/driftguard.db PYTHONDONTWRITEBYTECODE=1 HOME=/tmp DRIFTGUARD_MODEL_DIR= DRIFTGUARD_AGGREGATE_FILE=/not-present/release.json
+          EXPOSE 8000
+          CMD ["python","-m","uvicorn","driftguard.serve.app:app","--host","0.0.0.0","--port","8000","--limit-concurrency","32","--timeout-keep-alive","5"]
+          DOCKER
+          docker build -t driftguard-isolated-api /tmp/dg-api
+          docker run --rm driftguard-isolated-api python -m pip list --format=freeze > runtime-installed.txt
+          docker run --rm driftguard-isolated-api python -m pip check
+          docker run --rm driftguard-isolated-api python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('lightgbm','PIL','streamlit','pandas','numpy','driftguard.pipeline'))"
+          cat runtime-installed.txt
+          KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
+          echo "::add-mask::$KEY"
+          echo "DRIFTGUARD_API_KEY=$KEY" >> "$GITHUB_ENV"
+          docker volume create dg-isolated-data
+          docker run -d --name dg-isolated-api --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 256m --cpus 2 -p 127.0.0.1:8000:8000 -v dg-isolated-data:/data -e DRIFTGUARD_API_KEY="$KEY" driftguard-isolated-api
+          for n in $(seq 1 20); do if curl -fsS http://127.0.0.1:8000/ready; then break; fi; sleep 1; done
+          curl -fsS http://127.0.0.1:8000/ready
+      - name: Test isolated service, scope and restrictions
+        run: |
+          set -euo pipefail
+          test "$(docker exec dg-isolated-api id -u)" = 10001
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' dg-isolated-api)" = true
+          python scripts/network_release_probe.py --requests 100 | tee isolated-network-evidence.json
+          python - <<'PY'
+          import json, os, urllib.request
+          req=urllib.request.Request('http://127.0.0.1:8000/v1/experiments/summary',headers={'Authorization':'Bearer '+os.environ['DRIFTGUARD_API_KEY']})
+          with urllib.request.urlopen(req) as f: data=json.load(f)
+          assert data['artifacts']['generated']['scope']=='unavailable'
+          assert data['final_test_sealed'] is True
+          assert sum(w['n'] for w in data['artifacts']['replay_windows']['records'])==88581
+          print('Historical aggregate served; private guarded aggregate absent; no real inference or final-test access')
+          PY
+      - name: Scan all installed Python packages in isolated runtime
+        run: |
+          python -m pip install pip-audit
+          set +e
+          pip-audit --strict --no-deps --disable-pip -r runtime-installed.txt --format json -o isolated-audit.json
+          status=$?
+          set -e
+          if test -s isolated-audit.json; then python -m json.tool isolated-audit.json; fi
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-synthetic-api-evidence
+          path: |
+            runtime-installed.txt
+            isolated-network-evidence.json
+            isolated-audit.json
+      - if: always()
+        run: |
+          docker rm -f dg-isolated-api || true
+          docker volume rm dg-isolated-data || true

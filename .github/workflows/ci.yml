@@ -1,0 +1,43 @@
+name: DriftGuard CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.lock.txt
+      - run: pip check
+      - run: ruff check src tests dashboard scripts
+      - run: python -m pytest -q
+      - run: PYTHONPATH=src python -m driftguard.pipeline.release --mode synthetic --output /tmp/release-smoke.json
+      - run: PYTHONPATH=src python scripts/verify_real_dashboard.py --aggregate /tmp/release-smoke.json --output /tmp/dashboard-smoke.json --allow-synthetic-smoke
+      - run: PYTHONPATH=src python scripts/local_load_probe.py --requests 200
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: mkdir -p experiments/generated models/local && docker compose config --quiet
+      - run: docker compose up --build -d --wait --wait-timeout 120
+      - run: |
+          curl --fail --retry 5 --retry-delay 1 http://localhost:8000/health
+          curl --fail http://localhost:8000/ready
+          curl --fail http://localhost:8000/v1/experiments/summary
+          curl --fail http://localhost:8501/_stcore/health
+          test "$(docker compose exec -T api id -u)" != 0
+          test "$(docker compose exec -T dashboard id -u)" != 0
+      - if: always()
+        run: docker compose down -v

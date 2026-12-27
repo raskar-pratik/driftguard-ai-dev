@@ -8,22 +8,28 @@ import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from driftguard.serve.security import ApiBoundary
 
 
 class PredictionIn(BaseModel):
-    schema_version: str = "0.3.1"
-    request_id: str
-    entity_id: str
-    event_time_rel_s: float
-    feature_schema_version: str = "synthetic-v1"
-    features: dict[str, float | None]
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    schema_version: Literal["0.3.1"] = "0.3.1"
+    request_id: str = Field(min_length=1, max_length=128)
+    entity_id: str = Field(min_length=1, max_length=128)
+    event_time_rel_s: float = Field(ge=0)
+    feature_schema_version: str = Field(default="synthetic-v1", max_length=64)
+    features: dict[str, float | None] = Field(max_length=128)
 
 
 def _payload_hash(body: PredictionIn) -> str:
-    canonical = json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":"))
+    canonical = json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -46,7 +52,10 @@ def create_app(db_path=None):
         if model_info["features"] != list(FEATURES) or file_hash(directory / "model.txt") != model_info["model_hash"]:
             raise ValueError("model schema or hash mismatch")
         model = Booster(model_file=str(directory / "model.txt"))
-    db = sqlite3.connect(path, check_same_thread=False)
+    db = sqlite3.connect(path, check_same_thread=False, timeout=5)
+    db.execute("PRAGMA busy_timeout=5000")
+    if path != ":memory:":
+        db.execute("PRAGMA journal_mode=WAL")
     lock = threading.Lock()
     db.execute(
         "CREATE TABLE IF NOT EXISTS predictions("
@@ -66,6 +75,14 @@ def create_app(db_path=None):
                 app.state.db_closed = True
 
     app = FastAPI(title="DriftGuard AI", lifespan=lifespan)
+    app.add_middleware(ApiBoundary)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request, _exc):
+        # Never echo the submitted feature values or malformed non-finite JSON.
+        return JSONResponse({"detail": {"error": {"code": "invalid_request",
+                             "message": "Request does not satisfy the declared schema"}}}, 422)
+
     app.state.db_path = path
     app.state.db_closed = False
 
@@ -95,7 +112,7 @@ def create_app(db_path=None):
                 (body.request_id,),
             ).fetchone()
             if row:
-                if row[1] is not None and row[1] != request_hash:
+                if row[1] is None or row[1] != request_hash:
                     raise _error(
                         409, "idempotency_conflict", "request_id reused with different payload"
                     )
@@ -125,7 +142,7 @@ def create_app(db_path=None):
                 synthetic = model_info["scope"] != "real_validation"
             else:
                 x1 = body.features.get("x1")
-                if x1 is None or not math.isfinite(x1):
+                if body.feature_schema_version != "synthetic-v1" or set(body.features) - {"x1", "x2"} or x1 is None or not math.isfinite(x1):
                     raise _error(422, "invalid_features", "missing/invalid x1")
                 proba = 1 / (1 + math.exp(-max(-700, min(700, x1))))
                 cutoff, model_version, synthetic = 0.5, "synthetic-baseline-v0", True
@@ -148,21 +165,30 @@ def create_app(db_path=None):
             return out
 
     @app.get("/v1/monitoring/summary")
-    def summary(threshold: float = 0.5):
+    def summary(threshold: float = Query(default=0.5, ge=0, le=1)):
         with lock:
             if app.state.db_closed:
                 raise _error(503, "not_ready", "db closed")
-            rows = db.execute(
-                "SELECT proba_positive, payload FROM predictions ORDER BY request_id"
-            ).fetchall()
-        n = len(rows)
-        avg = sum(r[0] for r in rows) / n if n else None
+            # SQLite aggregates avoid allocating an unbounded Python list. Legacy outputs
+            # missing the synthetic flag are conservatively classified as synthetic.
+            n, avg, real_n = db.execute(
+                "SELECT COUNT(*), AVG(proba_positive), "
+                "COALESCE(SUM(CASE WHEN json_valid(payload) THEN CASE WHEN "
+                "json_extract(payload, '$.synthetic') = 0 THEN 1 ELSE 0 END ELSE 0 END), 0) "
+                "FROM predictions"
+            ).fetchone()
+        mixed = 0 < real_n < n
+        if mixed:
+            avg = None  # Never calculate a monitoring alert across evidence scopes.
         return {
             "n_predictions": n,
             "avg_proba_positive": avg,
             "output_threshold": threshold,
             "alert": bool(avg is not None and avg > threshold),
-            "synthetic": all(json.loads(r[1]).get("synthetic", True) for r in rows),
+            "synthetic": real_n == 0,
+            "scope": "empty" if not n else "mixed" if mixed else "real_validation" if real_n else "synthetic_smoke",
+            "n_real": real_n,
+            "n_synthetic": n - real_n,
         }
 
     @app.get("/v1/experiments/summary")

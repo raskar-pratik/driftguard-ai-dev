@@ -1,5 +1,5 @@
 {
-  "version": "rc-v1-proposed",
+  "version": "rc-v2-proposed",
   "metric_name": "accuracy",
   "delta": 0.04,
   "consecutive": 2,

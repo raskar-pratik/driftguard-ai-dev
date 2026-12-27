@@ -52,3 +52,6 @@ uvicorn==0.58.0
 watchdog==7.1.1
 websockets==17.4
 lightgbm==4.7.0
+
+
+
