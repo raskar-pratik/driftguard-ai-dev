@@ -140,7 +140,8 @@
  "runtime_s": 12.2,
  "peak_mem_mb": 522,
  "dataset_sha256": {
-  "train_transaction": "3a5c83ab6b3cc13dcabe5ffa9f522307fd5f7f7b6e6f6a60c32284ca6283d642"
+  "train_transaction": "3a5c83ab6b3cc13dcabe5ffa9f522307fd5f7f7b6e6f6a60c32284ca6283d642",
+  "train_identity": "b63c725d8377be90a995268d97f347c17d456b95db45807adcf9f59cd603c37c"
  },
  "manifest_config_hash": "0d34dec59f0dc3ba",
  "code_commit": "1c39ded",
@@ -149,5 +150,21 @@
  "hyperparameters": {
   "class_weight": "balanced",
   "max_iter": 200
+ },
+ "feature_names": [
+  "TransactionAmt",
+  "card1",
+  "card2",
+  "card3",
+  "card5",
+  "addr1",
+  "addr2",
+  "dist1",
+  "dist2"
+ ],
+ "env": {
+  "python": "3.12.3",
+  "sklearn": "1.10.0",
+  "lightgbm": "4.7.0"
  }
 }
