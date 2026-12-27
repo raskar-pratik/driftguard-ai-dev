@@ -3,3 +3,6 @@ data
 .git
 __pycache__
 *.db
+experiments/generated
+reports/private
+models/local

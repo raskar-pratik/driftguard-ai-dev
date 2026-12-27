@@ -7,3 +7,6 @@ data/raw/
 .env
 driftguard.db
 *.db
+experiments/generated/
+reports/private/
+models/local/
